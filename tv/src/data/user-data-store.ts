@@ -1,0 +1,375 @@
+import type { KeyValueStore } from './kv-store';
+import { Observable } from './observable';
+
+/** O que tem progresso: filme ou episódio (série é agrupada pelos episódios). */
+export type ProgressKind = 'movie' | 'episode';
+export type FavoriteKind = 'movie' | 'series' | 'live';
+export type ShelfKind = 'movie' | 'series';
+
+export interface Progress {
+  kind: ProgressKind;
+  id: number;
+  /** Só episódio. */
+  seriesId?: number;
+  title: string;
+  posterUrl?: string;
+  /** segundos */
+  position: number;
+  /** segundos (0 = desconhecida) */
+  duration: number;
+  watched: boolean;
+  /** ms */
+  updatedAt: number;
+}
+
+export interface SaveProgressInput {
+  kind: ProgressKind;
+  id: number;
+  seriesId?: number;
+  title?: string;
+  posterUrl?: string;
+  position: number;
+  duration: number;
+}
+
+export interface UserData {
+  progress: Readonly<Record<string, Progress>>;
+  favorites: Readonly<Record<FavoriteKind, readonly number[]>>;
+  /** `movie:<id>` / `series:<id>` → ms em que saiu de "Assistidos recentemente". */
+  hidden: Readonly<Record<string, number>>;
+  lastChannel?: number;
+  /** Canais assistidos, mais recente primeiro (até 20). */
+  recentChannels: readonly number[];
+}
+
+export interface UserDataState extends UserData {
+  /** Conta carregada (null sem conta ou carregando). */
+  accountKey: string | null;
+  loaded: boolean;
+}
+
+/** Visto a partir de 92% (créditos de fora). */
+export const WATCHED_THRESHOLD = 0.92;
+/** Só oferece retomar depois de 60 s. */
+export const MIN_RESUME_SECONDS = 60;
+export const RECENT_LIMIT = 200;
+const MAX_PROGRESS = 3000;
+const MAX_SECONDS = 360_000;
+const DATA_VERSION = 1;
+
+const MAX_RECENT_CHANNELS = 20;
+
+const EMPTY: UserData = {
+  progress: {},
+  favorites: { movie: [], series: [], live: [] },
+  hidden: {},
+  recentChannels: [],
+};
+
+export function progressKey(kind: ProgressKind, id: number): string {
+  return `${kind}:${id}`;
+}
+
+/** Vale oferecer "Continuar de mm:ss"? */
+export function shouldResume(p: Pick<Progress, 'position' | 'duration' | 'watched'>): boolean {
+  if (p.watched || p.position < MIN_RESUME_SECONDS) return false;
+  return p.duration <= 0 || p.position < p.duration * WATCHED_THRESHOLD;
+}
+
+/** Posição para começar a tocar (0 = do começo). */
+export function resumePosition(p: Progress | null | undefined): number {
+  return p && shouldResume(p) ? p.position : 0;
+}
+
+function finite(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n);
+}
+
+function readProgress(value: unknown): Progress | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (v.kind !== 'movie' && v.kind !== 'episode') return null;
+  if (!finite(v.id) || !finite(v.position) || !finite(v.duration) || !finite(v.updatedAt))
+    return null;
+  const p: Progress = {
+    kind: v.kind,
+    id: v.id,
+    title: typeof v.title === 'string' ? v.title : '',
+    position: v.position,
+    duration: v.duration,
+    watched: v.watched === true,
+    updatedAt: v.updatedAt,
+  };
+  if (finite(v.seriesId)) p.seriesId = v.seriesId;
+  if (typeof v.posterUrl === 'string') p.posterUrl = v.posterUrl;
+  return p;
+}
+
+function readIds(value: unknown): number[] {
+  return Array.isArray(value) ? (value as unknown[]).filter(finite) : [];
+}
+
+/** Lê o que veio do IndexedDB sem confiar no formato. */
+export function readUserData(value: unknown): UserData {
+  if (typeof value !== 'object' || value === null) return EMPTY;
+  const v = value as Record<string, unknown>;
+  if (v.v !== DATA_VERSION) return EMPTY;
+  const progress: Record<string, Progress> = {};
+  if (typeof v.progress === 'object' && v.progress !== null) {
+    const raw = v.progress as Record<string, unknown>;
+    for (const key of Object.keys(raw)) {
+      const p = readProgress(raw[key]);
+      if (p) progress[progressKey(p.kind, p.id)] = p;
+    }
+  }
+  const fav = (
+    typeof v.favorites === 'object' && v.favorites !== null ? v.favorites : {}
+  ) as Record<string, unknown>;
+  const hidden: Record<string, number> = {};
+  if (typeof v.hidden === 'object' && v.hidden !== null) {
+    const raw = v.hidden as Record<string, unknown>;
+    for (const key of Object.keys(raw)) {
+      const t = raw[key];
+      if (finite(t)) hidden[key] = t;
+    }
+  }
+  const data: UserData = {
+    progress,
+    favorites: { movie: readIds(fav.movie), series: readIds(fav.series), live: readIds(fav.live) },
+    hidden,
+    recentChannels: readIds(v.recentChannels).slice(0, MAX_RECENT_CHANNELS),
+  };
+  if (finite(v.lastChannel)) data.lastChannel = v.lastChannel;
+  return data;
+}
+
+function byRecent(a: Progress, b: Progress): number {
+  return b.updatedAt - a.updatedAt;
+}
+
+/** Um item por série (o episódio mais recente), mais recente primeiro. */
+function groupBySeries(list: Progress[]): Progress[] {
+  const seen = new Set<number>();
+  const out: Progress[] = [];
+  for (const p of list.sort(byRecent)) {
+    const sid = p.seriesId ?? -p.id;
+    if (seen.has(sid)) continue;
+    seen.add(sid);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Continuar assistindo: filmes/episódios começados e não terminados. Série: um item por série. */
+export function selectContinueWatching(data: UserData, kind: ShelfKind): Progress[] {
+  const wanted: ProgressKind = kind === 'movie' ? 'movie' : 'episode';
+  const list = Object.keys(data.progress)
+    .map((k) => data.progress[k])
+    .filter((p): p is Progress => !!p && p.kind === wanted && shouldResume(p));
+  return kind === 'movie' ? list.sort(byRecent) : groupBySeries(list);
+}
+
+/** Assistidos recentemente (inclui os vistos), menos os escondidos depois do último play. */
+export function selectRecent(data: UserData, kind: ShelfKind, limit = RECENT_LIMIT): Progress[] {
+  const wanted: ProgressKind = kind === 'movie' ? 'movie' : 'episode';
+  const list = Object.keys(data.progress)
+    .map((k) => data.progress[k])
+    .filter((p): p is Progress => !!p && p.kind === wanted && (p.watched || p.position > 0));
+  const grouped = kind === 'movie' ? list.sort(byRecent) : groupBySeries(list);
+  return grouped
+    .filter((p) => {
+      const hiddenAt = data.hidden[`${kind}:${kind === 'movie' ? p.id : (p.seriesId ?? p.id)}`];
+      return hiddenAt === undefined || p.updatedAt > hiddenAt;
+    })
+    .slice(0, limit);
+}
+
+/**
+ * Histórico, favoritos e último canal da conta atual, no IndexedDB (uma chave por conta).
+ * Snapshot imutável para `useSyncExternalStore`; gravação agrupada (debounce) para não escrever a
+ * cada atualização de posição do player.
+ */
+export class UserDataStore extends Observable<UserDataState> {
+  private readonly kv: KeyValueStore;
+  private readonly now: () => number;
+  private readonly saveDelayMs: number;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadToken = 0;
+
+  constructor(kv: KeyValueStore, options: { now?: () => number; saveDelayMs?: number } = {}) {
+    super({ ...EMPTY, accountKey: null, loaded: false });
+    this.kv = kv;
+    this.now = options.now ?? Date.now;
+    this.saveDelayMs = options.saveDelayMs ?? 1000;
+  }
+
+  private storageKey(account: string): string {
+    return `user:${account}`;
+  }
+
+  /** Troca de conta: grava o pendente da anterior e carrega a nova. */
+  async setAccount(account: string | null): Promise<void> {
+    if (account === this.getSnapshot().accountKey) return;
+    await this.flush();
+    const token = ++this.loadToken;
+    this.setState({ ...EMPTY, accountKey: account, loaded: account === null });
+    if (!account) return;
+    const data = await this.kv
+      .get(this.storageKey(account))
+      .then(readUserData)
+      .catch(() => EMPTY);
+    if (token !== this.loadToken) return;
+    this.setState({ ...data, accountKey: account, loaded: true });
+  }
+
+  private update(change: (s: UserDataState) => UserDataState): void {
+    const s = this.getSnapshot();
+    if (!s.accountKey || !s.loaded) return;
+    this.setState(change(s));
+    this.scheduleSave();
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.persist();
+    }, this.saveDelayMs);
+  }
+
+  /** Grava já (ao sair do player, ao esconder o app). */
+  async flush(): Promise<void> {
+    if (!this.saveTimer) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    await this.persist();
+  }
+
+  private async persist(): Promise<void> {
+    const s = this.getSnapshot();
+    if (!s.accountKey || !s.loaded) return;
+    const payload = {
+      v: DATA_VERSION,
+      progress: s.progress,
+      favorites: s.favorites,
+      hidden: s.hidden,
+      lastChannel: s.lastChannel,
+      recentChannels: s.recentChannels,
+    };
+    await this.kv.set(this.storageKey(s.accountKey), payload).catch(() => undefined);
+  }
+
+  readonly getProgress = (kind: ProgressKind, id: number): Progress | null =>
+    this.getSnapshot().progress[progressKey(kind, id)] ?? null;
+
+  /** Chamado pelo player (a cada ~10 s, ao pausar e ao sair). Visto a partir de 92%. */
+  readonly saveProgress = (input: SaveProgressInput): void => {
+    const { position, duration } = input;
+    if (!finite(position) || !finite(duration) || position < 0 || duration < 0) return;
+    if (position > MAX_SECONDS || duration > MAX_SECONDS) return;
+    this.update((s) => {
+      const key = progressKey(input.kind, input.id);
+      const previous = s.progress[key];
+      const reachedEnd = duration > 0 && position >= duration * WATCHED_THRESHOLD;
+      const p: Progress = {
+        kind: input.kind,
+        id: input.id,
+        title: input.title ?? previous?.title ?? '',
+        position,
+        duration: duration || previous?.duration || 0,
+        // Rever o começo nunca desmarca o "visto".
+        watched: reachedEnd || (previous?.watched ?? false),
+        updatedAt: this.now(),
+      };
+      if (input.seriesId !== undefined) p.seriesId = input.seriesId;
+      const poster = input.posterUrl ?? previous?.posterUrl;
+      if (poster) p.posterUrl = poster;
+      return { ...s, progress: prune({ ...s.progress, [key]: p }) };
+    });
+  };
+
+  readonly setWatched = (
+    input: Omit<SaveProgressInput, 'position' | 'duration'>,
+    watched: boolean,
+  ): void => {
+    this.update((s) => {
+      const key = progressKey(input.kind, input.id);
+      const previous = s.progress[key];
+      if (!watched) {
+        if (!previous) return s;
+        const progress: Record<string, Progress> = {};
+        for (const k of Object.keys(s.progress)) {
+          const value = s.progress[k];
+          if (k !== key && value) progress[k] = value;
+        }
+        return { ...s, progress };
+      }
+      const p: Progress = {
+        kind: input.kind,
+        id: input.id,
+        title: input.title ?? previous?.title ?? '',
+        position: 0,
+        duration: previous?.duration ?? 0,
+        watched: true,
+        updatedAt: this.now(),
+      };
+      if (input.seriesId !== undefined) p.seriesId = input.seriesId;
+      const poster = input.posterUrl ?? previous?.posterUrl;
+      if (poster) p.posterUrl = poster;
+      return { ...s, progress: prune({ ...s.progress, [key]: p }) };
+    });
+  };
+
+  /** Esconde de "Assistidos recentemente" sem apagar progresso nem "visto". */
+  readonly removeFromRecent = (kind: ShelfKind, id: number): void => {
+    this.update((s) => ({ ...s, hidden: { ...s.hidden, [`${kind}:${id}`]: this.now() } }));
+  };
+
+  readonly isFavorite = (kind: FavoriteKind, id: number): boolean =>
+    this.getSnapshot().favorites[kind].includes(id);
+
+  readonly toggleFavorite = (kind: FavoriteKind, id: number): void => {
+    this.update((s) => {
+      const list = s.favorites[kind];
+      const next = list.includes(id) ? list.filter((x) => x !== id) : [id, ...list];
+      return { ...s, favorites: { ...s.favorites, [kind]: next } };
+    });
+  };
+
+  /** Último canal (abre nele) e lista de canais recentes. */
+  readonly setLastChannel = (id: number | null): void => {
+    this.update((s) => {
+      const next: UserDataState = { ...s };
+      if (id === null) {
+        delete next.lastChannel;
+        return next;
+      }
+      next.lastChannel = id;
+      next.recentChannels = [id, ...s.recentChannels.filter((x) => x !== id)].slice(
+        0,
+        MAX_RECENT_CHANNELS,
+      );
+      return next;
+    });
+  };
+
+  readonly continueWatching = (kind: ShelfKind): Progress[] =>
+    selectContinueWatching(this.getSnapshot(), kind);
+
+  readonly recent = (kind: ShelfKind, limit?: number): Progress[] =>
+    selectRecent(this.getSnapshot(), kind, limit);
+}
+
+/** Mantém no máximo MAX_PROGRESS entradas (saem as mais antigas). */
+function prune(progress: Record<string, Progress>): Record<string, Progress> {
+  const keys = Object.keys(progress);
+  if (keys.length <= MAX_PROGRESS) return progress;
+  const keep = keys
+    .map((k) => progress[k])
+    .filter((p): p is Progress => !!p)
+    .sort(byRecent)
+    .slice(0, MAX_PROGRESS);
+  const out: Record<string, Progress> = {};
+  for (const p of keep) out[progressKey(p.kind, p.id)] = p;
+  return out;
+}

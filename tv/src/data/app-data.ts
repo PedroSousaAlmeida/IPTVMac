@@ -1,0 +1,64 @@
+import type { MediaKind } from '../api/types';
+import { CatalogStore, type CatalogItemOf } from './catalog-store';
+import { DetailsStore } from './details-store';
+import { EpgStore } from './epg-store';
+import { appStore, type KeyValueStore } from './kv-store';
+import { SessionStore, type SessionDeps } from './session-store';
+import { UserDataStore } from './user-data-store';
+
+export interface AppData {
+  session: SessionStore;
+  catalogs: { [K in MediaKind]: CatalogStore<K> };
+  details: DetailsStore;
+  epg: EpgStore;
+  userData: UserDataStore;
+}
+
+/** Liga as peças: trocar de conta troca catálogo, detalhes, guia e histórico juntos. */
+export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): AppData {
+  const session = new SessionStore(sessionDeps);
+  const catalogs = {
+    movie: new CatalogStore('movie', kv),
+    series: new CatalogStore('series', kv),
+    live: new CatalogStore('live', kv),
+  };
+  const details = new DetailsStore();
+  const epg = new EpgStore();
+  const userData = new UserDataStore(kv);
+
+  const sync = (): void => {
+    const { accountKey } = session.getSnapshot();
+    const client = session.client();
+    catalogs.movie.setAccount(accountKey, client);
+    catalogs.series.setAccount(accountKey, client);
+    catalogs.live.setAccount(accountKey, client);
+    details.setClient(client);
+    epg.setClient(client);
+    void userData.setAccount(accountKey);
+  };
+  sync();
+  session.subscribe(sync);
+  return { session, catalogs, details, epg, userData };
+}
+
+let instance: AppData | undefined;
+
+/** Instância única do app (IndexedDB + localStorage). */
+export function appData(): AppData {
+  if (!instance) {
+    instance = createAppData(appStore());
+    const data = instance;
+    // Grava o histórico pendente quando a TV esconde/fecha o app.
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) void data.userData.flush();
+      });
+      window.addEventListener('pagehide', () => {
+        void data.userData.flush();
+      });
+    }
+  }
+  return instance;
+}
+
+export type { CatalogItemOf };

@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { createMemoryStore } from './kv-store';
+import { readUserData, resumePosition, shouldResume, UserDataStore } from './user-data-store';
+
+async function ready(account = 'acc') {
+  const kv = createMemoryStore();
+  let now = 1000;
+  const store = new UserDataStore(kv, { now: () => now, saveDelayMs: 5 });
+  await store.setAccount(account);
+  return { kv, store, tick: (ms = 1000) => (now += ms) };
+}
+
+describe('UserDataStore', () => {
+  it('regras de retomar e visto (92%, 60 s)', () => {
+    expect(shouldResume({ position: 59, duration: 1000, watched: false })).toBe(false);
+    expect(shouldResume({ position: 60, duration: 1000, watched: false })).toBe(true);
+    expect(shouldResume({ position: 920, duration: 1000, watched: false })).toBe(false);
+    expect(shouldResume({ position: 300, duration: 0, watched: false })).toBe(true);
+    expect(resumePosition(null)).toBe(0);
+  });
+
+  it('salva progresso, marca visto a 92% e rever o começo não desmarca', async () => {
+    const { store, tick } = await ready();
+    store.saveProgress({ kind: 'movie', id: 1, title: 'F', position: 120, duration: 1000 });
+    expect(store.getProgress('movie', 1)).toMatchObject({ position: 120, watched: false });
+    expect(store.continueWatching('movie').map((p) => p.id)).toEqual([1]);
+    tick();
+    store.saveProgress({ kind: 'movie', id: 1, position: 930, duration: 1000 });
+    expect(store.getProgress('movie', 1)).toMatchObject({ watched: true, title: 'F' });
+    expect(store.continueWatching('movie')).toEqual([]);
+    tick();
+    store.saveProgress({ kind: 'movie', id: 1, position: 10, duration: 1000 });
+    expect(store.getProgress('movie', 1)?.watched).toBe(true);
+    expect(store.recent('movie').map((p) => p.id)).toEqual([1]);
+  });
+
+  it('recusa valores absurdos', async () => {
+    const { store } = await ready();
+    store.saveProgress({ kind: 'movie', id: 1, position: Number.NaN, duration: 1 });
+    store.saveProgress({ kind: 'movie', id: 2, position: 1e9, duration: 1 });
+    store.saveProgress({ kind: 'movie', id: 3, position: -1, duration: 1 });
+    expect(Object.keys(store.getSnapshot().progress)).toEqual([]);
+  });
+
+  it('série: um item por série, episódio mais recente', async () => {
+    const { store, tick } = await ready();
+    store.saveProgress({ kind: 'episode', id: 11, seriesId: 9, position: 100, duration: 2000 });
+    tick();
+    store.saveProgress({ kind: 'episode', id: 12, seriesId: 9, position: 200, duration: 2000 });
+    tick();
+    store.saveProgress({ kind: 'episode', id: 31, seriesId: 3, position: 200, duration: 2000 });
+    expect(store.continueWatching('series').map((p) => [p.seriesId, p.id])).toEqual([
+      [3, 31],
+      [9, 12],
+    ]);
+  });
+
+  it('remover dos recentes esconde até tocar de novo', async () => {
+    const { store, tick } = await ready();
+    store.saveProgress({ kind: 'movie', id: 1, position: 100, duration: 1000 });
+    tick();
+    store.removeFromRecent('movie', 1);
+    expect(store.recent('movie')).toEqual([]);
+    expect(store.getProgress('movie', 1)).not.toBeNull();
+    tick();
+    store.saveProgress({ kind: 'movie', id: 1, position: 110, duration: 1000 });
+    expect(store.recent('movie').map((p) => p.id)).toEqual([1]);
+  });
+
+  it('favoritos, último canal e recentes de canais', async () => {
+    const { store } = await ready();
+    store.toggleFavorite('live', 5);
+    store.toggleFavorite('live', 6);
+    expect(store.getSnapshot().favorites.live).toEqual([6, 5]);
+    store.toggleFavorite('live', 5);
+    expect(store.isFavorite('live', 5)).toBe(false);
+    store.setLastChannel(7);
+    store.setLastChannel(8);
+    store.setLastChannel(7);
+    expect(store.getSnapshot().lastChannel).toBe(7);
+    expect(store.getSnapshot().recentChannels).toEqual([7, 8]);
+  });
+
+  it('persiste por conta (debounce + flush) e separa contas', async () => {
+    const { kv, store } = await ready('a');
+    store.toggleFavorite('movie', 1);
+    store.saveProgress({ kind: 'movie', id: 2, position: 100, duration: 1000 });
+    await store.flush();
+    expect(readUserData(kv.data.get('user:a')).favorites.movie).toEqual([1]);
+
+    await store.setAccount('b');
+    expect(store.getSnapshot().favorites.movie).toEqual([]);
+    await store.setAccount('a');
+    expect(store.getSnapshot().favorites.movie).toEqual([1]);
+    expect(store.getProgress('movie', 2)?.position).toBe(100);
+  });
+
+  it('dado corrompido no disco vira vazio', () => {
+    expect(readUserData('lixo').progress).toEqual({});
+    expect(
+      readUserData({
+        v: 1,
+        progress: { x: { kind: 'movie', id: 'a' } },
+        favorites: { live: [1, 'x'] },
+      }),
+    ).toMatchObject({ progress: {}, favorites: { live: [1] } });
+  });
+});

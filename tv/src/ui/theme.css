@@ -1,0 +1,730 @@
+/*
+ * "Sala de projeção" (mesma direção do app do Mac, Views/Theme.swift): veludo bordô quase preto,
+ * luz de projetor (tungstênio) como único destaque, títulos em serifa.
+ * Tela de 1920x1080 vista do sofá: texto grande, foco com escala + brilho + contorno.
+ * Chromium 69 (Tizen 5.5): sem flex `gap`, `aspect-ratio`, `inset`, `:is`, `backdrop-filter`.
+ * Desempenho: nada de sombra/blur por item; só `transform`/`opacity` animam.
+ */
+
+:root {
+  --velvet: #170d11;
+  --velvet-raised: #26161d;
+  --velvet-high: #3a2029;
+  --screen: #f4ece2;
+  --dim: #a8969a;
+  --tungsten: #f2b65a;
+  --on-tungsten: #1e1013;
+  --curtain: #6e1527;
+  --danger: #ff8a7a;
+  --serif: 'Samsung Serif', Georgia, 'Times New Roman', 'Noto Serif', serif;
+  --sans: 'SamsungOne', 'Samsung Sans', 'Helvetica Neue', Arial, 'Noto Sans', sans-serif;
+  --gutter: 72px;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.tv-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: var(--velvet);
+  color: var(--screen);
+  font-family: var(--sans);
+  font-size: 28px;
+  line-height: 1.3;
+  transform-origin: 0 0;
+  -webkit-font-smoothing: antialiased;
+  cursor: none;
+  user-select: none;
+}
+
+.tv-serif {
+  font-family: var(--serif);
+}
+
+.tv-dim {
+  color: var(--dim);
+}
+
+.tv-eyebrow {
+  color: var(--tungsten);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tv-display {
+  font-family: var(--serif);
+  font-size: 64px;
+  font-weight: 700;
+  line-height: 1.1;
+  margin: 0;
+}
+
+.tv-title {
+  font-family: var(--serif);
+  font-size: 44px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.tv-section {
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 600;
+  margin: 0 0 20px;
+}
+
+.tv-ellipsis {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tv-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tv-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.tv-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Botões ------------------------------------------------------------------ */
+
+.tv-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 76px;
+  padding: 0 40px;
+  margin-right: 24px;
+  border-radius: var(--radius);
+  border: 3px solid rgba(244, 236, 226, 0.25);
+  background: rgba(244, 236, 226, 0.06);
+  color: var(--screen);
+  font-size: 30px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    transform 120ms ease-out,
+    background-color 120ms ease-out;
+}
+
+.tv-button.is-primary {
+  background: rgba(242, 182, 90, 0.18);
+  border-color: rgba(242, 182, 90, 0.55);
+}
+
+.tv-button.is-focused {
+  background: var(--tungsten);
+  border-color: var(--tungsten);
+  color: var(--on-tungsten);
+  transform: scale(1.08);
+}
+
+.tv-button-icon {
+  margin-right: 14px;
+  font-size: 0.9em;
+}
+
+/* Abas de topo --------------------------------------------------------------- */
+
+.tv-tabs {
+  display: flex;
+  align-items: center;
+}
+
+.tv-tab {
+  font-family: var(--serif);
+  font-size: 38px;
+  font-weight: 600;
+  padding: 10px 28px;
+  margin-right: 16px;
+  border-radius: 999px;
+  color: var(--dim);
+  border: 3px solid transparent;
+  transition: transform 120ms ease-out;
+}
+
+.tv-tab.is-selected {
+  color: var(--screen);
+  border-color: rgba(242, 182, 90, 0.5);
+}
+
+.tv-tab.is-focused {
+  background: var(--tungsten);
+  color: var(--on-tungsten);
+  border-color: var(--tungsten);
+  transform: scale(1.06);
+}
+
+/* Lista lateral (categorias, temporadas) ------------------------------------ */
+
+.tv-side-item {
+  display: flex;
+  align-items: center;
+  height: 72px;
+  padding: 0 24px;
+  border-radius: var(--radius);
+  font-size: 28px;
+  color: var(--dim);
+  border: 3px solid transparent;
+}
+
+.tv-side-item.is-selected {
+  color: var(--screen);
+  background: var(--velvet-raised);
+}
+
+.tv-side-item.is-focused {
+  color: var(--on-tungsten);
+  background: var(--tungsten);
+  border-color: var(--tungsten);
+}
+
+.tv-side-count {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: 22px;
+  opacity: 0.75;
+}
+
+/* Capas -------------------------------------------------------------------- */
+
+.tv-poster {
+  position: absolute;
+  top: 0;
+  width: 200px;
+  transition: transform 120ms ease-out;
+  transform-origin: 50% 40%;
+}
+
+.tv-poster-art {
+  position: relative;
+  width: 200px;
+  height: 300px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--velvet-raised);
+  border: 4px solid transparent;
+}
+
+.tv-poster.is-focused {
+  transform: scale(1.1);
+  z-index: 2;
+}
+
+.tv-poster.is-focused .tv-poster-art {
+  border-color: var(--tungsten);
+}
+
+.tv-poster.is-focused .tv-poster-title {
+  color: var(--screen);
+}
+
+.tv-poster-title {
+  margin-top: 12px;
+  font-size: 22px;
+  color: var(--dim);
+}
+
+.tv-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 200ms ease-in;
+}
+
+.tv-img.is-loaded {
+  opacity: 1;
+}
+
+.tv-img-fallback {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-family: var(--serif);
+  font-size: 26px;
+  color: var(--dim);
+  background: linear-gradient(160deg, var(--velvet-high), var(--velvet-raised));
+}
+
+.tv-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 20px;
+  background: rgba(23, 13, 17, 0.85);
+  color: var(--tungsten);
+  font-size: 22px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tv-badge.is-left {
+  right: auto;
+  left: 10px;
+}
+
+.tv-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8px;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.tv-progress-fill {
+  height: 100%;
+  background: var(--tungsten);
+}
+
+/* Lista virtual ------------------------------------------------------------ */
+
+.tv-virtual {
+  position: relative;
+  overflow: hidden;
+}
+
+.tv-virtual-track {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  transition: transform 160ms ease-out;
+  will-change: transform;
+}
+
+.tv-virtual-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+/* Mensagens ---------------------------------------------------------------- */
+
+.tv-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px;
+}
+
+.tv-message-title {
+  font-family: var(--serif);
+  font-size: 40px;
+  margin: 0 0 16px;
+}
+
+.tv-message-text {
+  color: var(--dim);
+  font-size: 28px;
+  max-width: 1100px;
+  margin: 0 0 32px;
+}
+
+.tv-error-text {
+  color: var(--danger);
+}
+
+.tv-spinner {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 6px solid rgba(242, 182, 90, 0.2);
+  border-top-color: var(--tungsten);
+  animation: tv-spin 900ms linear infinite;
+}
+
+@keyframes tv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Dica de teclas no rodapé --------------------------------------------------- */
+
+.tv-hints {
+  display: flex;
+  align-items: center;
+  font-size: 22px;
+  color: var(--dim);
+}
+
+.tv-hint {
+  display: flex;
+  align-items: center;
+  margin-right: 36px;
+}
+
+.tv-hint-key {
+  display: inline-block;
+  min-width: 34px;
+  height: 34px;
+  line-height: 30px;
+  padding: 0 8px;
+  margin-right: 10px;
+  border-radius: 6px;
+  border: 2px solid rgba(244, 236, 226, 0.35);
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--screen);
+}
+
+.tv-hint-dot {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  margin-right: 10px;
+}
+
+.tv-hint-dot.is-red {
+  background: #e0383e;
+}
+
+.tv-hint-dot.is-green {
+  background: #3fae49;
+}
+
+.tv-hint-dot.is-yellow {
+  background: #f0c419;
+}
+
+.tv-hint-dot.is-blue {
+  background: #2f6fde;
+}
+
+/* Teclado na tela ---------------------------------------------------------- */
+
+.tv-keyboard-backdrop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  background: rgba(10, 5, 7, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+.tv-keyboard {
+  width: 1240px;
+  padding: 48px;
+  border-radius: 20px;
+  background: var(--velvet-raised);
+  border: 2px solid rgba(244, 236, 226, 0.1);
+}
+
+.tv-keyboard-field {
+  height: 88px;
+  padding: 0 28px;
+  margin: 16px 0 32px;
+  border-radius: var(--radius);
+  background: var(--velvet);
+  border: 3px solid rgba(242, 182, 90, 0.6);
+  font-size: 34px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tv-caret {
+  display: inline-block;
+  width: 3px;
+  height: 44px;
+  margin-left: 2px;
+  background: var(--tungsten);
+  animation: tv-blink 1s steps(1) infinite;
+}
+
+@keyframes tv-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.tv-keyboard-row {
+  position: relative;
+  height: 92px;
+  margin-bottom: 12px;
+}
+
+.tv-key {
+  position: absolute;
+  top: 0;
+  height: 92px;
+  border-radius: 10px;
+  background: var(--velvet-high);
+  color: var(--screen);
+  font-size: 32px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid transparent;
+  transition: transform 90ms ease-out;
+}
+
+.tv-key.is-focused {
+  background: var(--tungsten);
+  color: var(--on-tungsten);
+  transform: scale(1.08);
+  z-index: 2;
+}
+
+.tv-key.is-wide {
+  font-size: 26px;
+}
+
+.tv-img.tv-logo {
+  object-fit: contain;
+  padding: 6px;
+}
+
+/* Detalhes ---------------------------------------------------------------- */
+
+.tv-backdrop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+}
+
+.tv-backdrop .tv-img {
+  opacity: 0;
+}
+
+.tv-backdrop .tv-img.is-loaded {
+  opacity: 0.45;
+}
+
+.tv-backdrop .tv-img-fallback {
+  display: none;
+}
+
+/* Um gradiente só, sobre a imagem inteira (nada de blur ao vivo). */
+.tv-backdrop-shade {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(23, 13, 17, 0.97) 0%,
+      rgba(23, 13, 17, 0.85) 45%,
+      rgba(23, 13, 17, 0.35) 100%
+    ),
+    linear-gradient(180deg, rgba(23, 13, 17, 0) 50%, rgba(23, 13, 17, 1) 100%);
+}
+
+.tv-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 26px;
+  color: var(--dim);
+}
+
+.tv-meta > span {
+  margin-right: 28px;
+}
+
+.tv-meta .tv-rating {
+  color: var(--tungsten);
+  font-weight: 700;
+}
+
+/* Player ------------------------------------------------------------------ */
+
+/* AVPlay desenha o vídeo num plano atrás da página: tudo transparente enquanto toca. */
+html.tv-playing,
+html.tv-playing body,
+html.tv-playing #root,
+html.tv-playing .tv-stage {
+  background: transparent !important;
+}
+
+.tv-player {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  z-index: 40;
+  overflow: hidden;
+}
+
+.tv-player-video {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+}
+
+.tv-player-video video,
+.tv-player-video object {
+  width: 100%;
+  height: 100%;
+}
+
+.tv-player-center {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tv-player-panel {
+  min-width: 900px;
+  max-width: 1300px;
+  padding: 56px 64px;
+  border-radius: 20px;
+  background: rgba(23, 13, 17, 0.94);
+  text-align: center;
+}
+
+/* Gradientes fixos (sem blur): legibilidade sobre qualquer vídeo. */
+.tv-player-top {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  padding: 48px 96px 120px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.8) 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+.tv-player-bottom {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  padding: 140px 96px 48px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+.tv-player-bar {
+  position: relative;
+  height: 12px;
+  margin: 0 24px;
+  border-radius: 6px;
+  background: rgba(244, 236, 226, 0.25);
+  overflow: hidden;
+}
+
+.tv-player-bar-fill {
+  height: 100%;
+  background: var(--tungsten);
+}
+
+.tv-player-number {
+  font-size: 64px;
+  font-weight: 800;
+  color: var(--tungsten);
+  margin-right: 32px;
+}
+
+.tv-live-badge {
+  padding: 6px 16px;
+  border-radius: 8px;
+  background: #c8102e;
+  color: #fff;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.tv-player-digits {
+  position: absolute;
+  top: 56px;
+  right: 96px;
+  padding: 12px 32px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.8);
+  color: var(--tungsten);
+  font-size: 88px;
+  font-weight: 800;
+}
+
+.tv-player-toast {
+  position: absolute;
+  top: 200px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 16px 36px;
+  border-radius: 12px;
+  background: rgba(23, 13, 17, 0.92);
+  font-size: 30px;
+}
+
+.tv-player-subtitle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 120px;
+  text-align: center;
+}
+
+.tv-player-subtitle span {
+  display: inline-block;
+  max-width: 1500px;
+  padding: 8px 20px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  font-size: 44px;
+  line-height: 1.3;
+  white-space: pre-line;
+}

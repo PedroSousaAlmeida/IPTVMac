@@ -115,3 +115,11 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - Cada `load` ganha uma geração (via `playlist_entry_id` da mpv); eventos de cargas antigas (início, falha, fim do arquivo anterior) são descartados. Trocar de canal zera a pausa.
 - Comandos que mexem no handle da mpv (título → start → loadfile) passam por uma fila serial do `MpvCore`, na ordem, sem bloquear a main thread.
 - Ao vivo: fim de stream mostra "Reconectar"; falha ao iniciar o player não deixa spinner infinito.
+
+### 2026-11-27: app para TV Samsung (Tizen) na pasta `tv/` deste repositório
+- **Por quê:** a TV do pai (Samsung 2020, Tizen 5.5) fica em outra casa e precisa funcionar sozinha, pelo controle remoto. Tizen só roda app web, então é um app novo, mas no mesmo repositório (o usuário não quer outro repo) e com as mesmas regras de API/decoder/segurança deste documento.
+- **Stack** (seguindo os padrões aprovados do vault para web, mesmo sendo projeto pessoal): React + Vite + TypeScript `strict` sem `any`, Node 22, ESLint + Prettier, Vitest, arquivos em kebab-case. Build com alvo do Chromium do Tizen 5.5 (`chrome69`). Navegação espacial pelo controle (setas/OK/Voltar/números/coloridas) e listas virtualizadas.
+- **Player:** `webapis.avplay` (player nativo da Samsung: mp4, mkv, ts, HLS com hardware). No navegador de desenvolvimento, `<video>` só como substituto para mp4.
+- **Desenvolvimento:** roda no navegador do Mac via Vite; um proxy só de desenvolvimento contorna o CORS dos servidores Xtream (na TV o `config.xml` libera o acesso). Teste final no emulador do Tizen Studio e depois na TV, instalando pelo Modo Desenvolvedor.
+- **Conta:** tela de login + preenchimento opcional no build via `tv/.env.local` (fora do git). O `.wgt` com conta embutida nunca vai para release pública.
+- **Dados do usuário na TV:** histórico, favoritos e "continuar assistindo" no armazenamento local da TV (IndexedDB), por conta.

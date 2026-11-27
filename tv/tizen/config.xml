@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  App IPTV para TV Samsung (Tizen 5.5, modelos 2020).
+  O id do pacote (10 caracteres alfanuméricos) é fixo: mudar faz a TV instalar como outro app
+  e perder o histórico/favoritos guardados no IndexedDB.
+-->
+<widget xmlns="http://www.w3.org/ns/widgets"
+        xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://iptvmac.local/tv"
+        version="0.1.0"
+        viewmodes="maximized">
+  <tizen:application id="IptvMacTv0.IPTV" package="IptvMacTv0" required_version="5.5"/>
+  <tizen:profile name="tv"/>
+
+  <name>IPTV</name>
+  <description>Filmes, séries e TV ao vivo de servidores Xtream Codes.</description>
+  <icon src="icon.png"/>
+  <content src="index.html"/>
+
+  <!-- Servidores IPTV são de qualquer domínio, muitas vezes HTTP puro. -->
+  <access origin="*" subdomains="true"/>
+  <tizen:allow-navigation>*</tizen:allow-navigation>
+  <tizen:content-security-policy>default-src * 'self' data: blob: 'unsafe-inline'; img-src * data: blob:; media-src * blob:; connect-src *;</tizen:content-security-policy>
+
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+
+  <feature name="http://tizen.org/feature/screen.size.all"/>
+
+  <tizen:setting screen-orientation="landscape"
+                 context-menu="disable"
+                 background-support="disable"
+                 encryption="disable"
+                 install-location="auto"
+                 hwkey-event="enable"/>
+</widget>

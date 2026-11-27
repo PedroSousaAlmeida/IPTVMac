@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import type { AccountInfo, Credentials, MediaKind, Movie, Series } from '../api/types';
+import { appData } from './app-data';
+import type { CatalogItemOf, CatalogState } from './catalog-store';
+import {
+  progressKey,
+  selectContinueWatching,
+  selectRecent,
+  type FavoriteKind,
+  type Progress,
+  type ProgressKind,
+  type ShelfKind,
+} from './user-data-store';
+
+export interface UseSession {
+  creds: Credentials | null;
+  account: AccountInfo | null;
+  accountKey: string | null;
+  login: (creds: Credentials, signal?: AbortSignal) => Promise<AccountInfo>;
+  logout: () => void;
+  refreshAccount: (signal?: AbortSignal) => Promise<AccountInfo | null>;
+}
+
+export function useSession(): UseSession {
+  const { session } = appData();
+  const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  return useMemo(
+    () => ({
+      creds: state.creds,
+      account: state.account,
+      accountKey: state.accountKey,
+      login: session.login,
+      logout: session.logout,
+      refreshAccount: session.refreshAccount,
+    }),
+    [state, session],
+  );
+}
+
+export type UseCatalog<K extends MediaKind> = CatalogState<CatalogItemOf<K>> & {
+  refresh: () => Promise<void>;
+};
+
+/** Catálogo da conta atual; carrega (cache → rede) sozinho ao montar. */
+export function useCatalog<K extends MediaKind>(kind: K): UseCatalog<K> {
+  const store = appData().catalogs[kind];
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { accountKey } = useSession();
+  useEffect(() => {
+    store.ensureLoaded();
+  }, [store, accountKey]);
+  return useMemo(() => ({ ...state, refresh: store.refresh }), [state, store]);
+}
+
+function useUserData() {
+  const { userData } = appData();
+  return useSyncExternalStore(userData.subscribe, userData.getSnapshot);
+}
+
+/** Progresso de um filme/episódio, ou null. */
+export function useProgress(kind: ProgressKind, id: number): Progress | null {
+  const data = useUserData();
+  return data.progress[progressKey(kind, id)] ?? null;
+}
+
+/** Ids favoritos (mais recente primeiro) + Set para consulta rápida na grade. */
+export function useFavorites(kind: FavoriteKind): {
+  ids: readonly number[];
+  set: ReadonlySet<number>;
+} {
+  const data = useUserData();
+  const ids = data.favorites[kind];
+  return useMemo(() => ({ ids, set: new Set(ids) }), [ids]);
+}
+
+export interface ShelfEntry<T> {
+  item: T;
+  progress: Progress;
+  /** Série: o episódio do progresso (detalhes via getSeriesInfo). */
+  episodeId?: number;
+}
+
+type ShelfItem<K extends ShelfKind> = K extends 'movie' ? Movie : Series;
+
+function useShelf<K extends ShelfKind>(
+  kind: K,
+  select: typeof selectContinueWatching,
+): ShelfEntry<ShelfItem<K>>[] {
+  const data = useUserData();
+  const catalog = useCatalog(kind);
+  return useMemo(() => {
+    const byId = new Map<number, ShelfItem<K>>();
+    for (const item of catalog.items as readonly ShelfItem<K>[]) byId.set(item.id, item);
+    const out: ShelfEntry<ShelfItem<K>>[] = [];
+    for (const p of select(data, kind)) {
+      const itemId = kind === 'movie' ? p.id : p.seriesId;
+      const item = itemId === undefined ? undefined : byId.get(itemId);
+      // Fora do catálogo (removido do servidor): não aparece.
+      if (!item) continue;
+      out.push(kind === 'movie' ? { item, progress: p } : { item, progress: p, episodeId: p.id });
+    }
+    return out;
+  }, [data, catalog.items, kind, select]);
+}
+
+/** Começados e não terminados; série = um item (episódio mais recente). */
+export function useContinueWatching<K extends ShelfKind>(kind: K): ShelfEntry<ShelfItem<K>>[] {
+  return useShelf(kind, selectContinueWatching);
+}
+
+/** Assistidos recentemente (inclui vistos), mais recente primeiro. */
+export function useRecent<K extends ShelfKind>(kind: K): ShelfEntry<ShelfItem<K>>[] {
+  return useShelf(kind, (d, k) => selectRecent(d, k));
+}
+
+export function useLastChannel(): { lastChannel?: number; recentChannels: readonly number[] } {
+  const data = useUserData();
+  return useMemo(
+    () =>
+      data.lastChannel === undefined
+        ? { recentChannels: data.recentChannels }
+        : { lastChannel: data.lastChannel, recentChannels: data.recentChannels },
+    [data.lastChannel, data.recentChannels],
+  );
+}

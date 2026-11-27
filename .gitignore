@@ -6,3 +6,12 @@ build/
 .review/
 Resources/AppIcon-1024.png
 Resources/AppIcon.iconset/
+# App da TV (Tizen)
+tv/node_modules/
+tv/dist/
+tv/.env.local
+tv/.env.*.local
+*.wgt
+tv/.tizen/
+tv/tizen/.buildResult/
+tv/tizen/author*.p12
