@@ -9,6 +9,8 @@ export default defineConfig({
   server: { host: 'localhost', port: 5173, strictPort: false },
   preview: { host: 'localhost' },
   build: {
+    // Build do app. A casca (vite.shell.config.ts) vem depois e embute este como versão de fábrica.
+    outDir: 'dist/app',
     target: 'chrome69',
     cssTarget: 'chrome69',
     modulePreload: false,
@@ -21,6 +23,6 @@ export default defineConfig({
   test: {
     environment: 'node',
     passWithNoTests: true,
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'dev/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'dev/**/*.test.ts', 'shell/**/*.test.ts'],
   },
 });

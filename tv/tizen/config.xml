@@ -19,12 +19,15 @@
 
   <!--
     Servidores IPTV são de qualquer domínio, muitas vezes HTTP puro: rede (API, capas, vídeo)
-    fica aberta. Código só do pacote: script-src sem host remoto nem 'unsafe-inline'/eval
-    (file: cobre o $WEBAPIS/webapis.js, que a TV serve do sistema de arquivos local).
+    fica aberta (connect-src * já cobre o GitHub Pages da atualização automática).
+    Código: script-src sem host remoto nem 'unsafe-inline'/eval. file: cobre o
+    $WEBAPIS/webapis.js (a TV serve do sistema de arquivos local). blob: é para a casca rodar a
+    versão do app baixada do GitHub Pages, que ela só executa depois de conferir a assinatura
+    ECDSA do manifest e o SHA-256 de cada arquivo (style-src blob: idem, para o CSS).
     Sem allow-navigation: a página nunca navega para fora do pacote.
   -->
   <access origin="*" subdomains="true"/>
-  <tizen:content-security-policy>default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * blob:; connect-src *; object-src 'self'; frame-src 'none'; base-uri 'self'; form-action 'none'</tizen:content-security-policy>
+  <tizen:content-security-policy>default-src 'self'; script-src 'self' file: blob:; style-src 'self' 'unsafe-inline' blob:; img-src * data: blob:; media-src * blob:; connect-src *; object-src 'self'; frame-src 'none'; base-uri 'self'; form-action 'none'</tizen:content-security-policy>
 
   <tizen:privilege name="http://tizen.org/privilege/internet"/>
   <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>

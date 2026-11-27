@@ -6,6 +6,7 @@ navegado pelo controle remoto. Mesmas regras de API, decoder tolerante e seguran
 
 Stack: React 18 + Vite 8 + TypeScript strict (sem `any`), Node 22, ESLint + Prettier, Vitest.
 O build gera um bundle único para o Chromium 69 do Tizen 5.5 (`build.target: chrome69`, `base: './'`).
+O `.wgt` é uma **casca** que se atualiza sozinha pelo GitHub Pages (ver "Atualização automática").
 
 ## Estrutura
 
@@ -20,10 +21,15 @@ tv/
     player/             PlayerAdapter: AVPlay (TV) e <video> (navegador)
     ui/, screens/       telas e navegação pelo controle
     types/tizen.d.ts    tipos à mão de webapis.avplay e tizen.tvinputdevice
-  dev/                  plugins do Vite: proxy de desenvolvimento e ajuste do HTML para o .wgt
+    shell-bridge.ts     avisa a casca que o app abriu ("pronto")
+  shell/                casca do .wgt: escolhe/baixa/confere a versão do app e faz o rollback
+  dev/                  plugins do Vite (proxy de desenvolvimento, HTML do .wgt), leitura do build
   tizen/                config.xml e icon.png do pacote
-  scripts/              make-icon.mjs, package-tizen.mjs
+  scripts/              make-icon.mjs, package-tizen.mjs, make-update-keys.ts, make-update.ts
 ```
+
+O `npm run build` gera `dist/app` (o app; `npm run preview` serve esta pasta) e depois
+`dist/shell` (a casca, com o `dist/app` embutido como versão de fábrica).
 
 ## Desenvolvimento no navegador (Mac)
 
@@ -111,11 +117,121 @@ $SDB devices                        # pega o nome do alvo (ex. UE55TU8000)
 $TIZEN install -n IPTV.wgt -t <nome-do-alvo>
 ```
 
-Atualizar = gerar de novo e repetir o `tizen install` (o id do pacote `IptvMacTv0` é fixo, então
-histórico e favoritos continuam). O app aparece em **Apps**; dá para movê-lo para a barra inicial.
+O id do pacote `IptvMacTv0` é fixo, então reinstalar mantém histórico e favoritos. O app aparece
+em **Apps**; dá para movê-lo para a barra inicial.
 
 TV em outra casa: instale com a TV na sua rede (ou leve o Mac até lá). Depois de instalado o app
-funciona sozinho, sem o Mac. A TV precisa de nova instalação só para atualizar o app.
+funciona sozinho, sem o Mac, e **se atualiza sozinho** pelo GitHub Pages (abaixo). Reinstalar o
+`.wgt` só é preciso para mudar a casca (`SHELL_VERSION`), a chave pública ou a URL do manifest.
+
+## Atualização automática (sem loja, sem TizenBrew)
+
+### Como funciona
+
+O `.wgt` é uma **casca** estável: `index.html` + `loader.js` (~16 KB) + uma cópia do app em
+`app/` (a **versão de fábrica**). Ao abrir:
+
+1. A casca lê o estado no IndexedDB (banco `iptv-shell`, separado do banco do app; prazo de 3 s)
+   e escolhe a versão: a mais nova baixada que não esteja marcada como ruim, seja compatível com
+   a casca e seja mais nova que a de fábrica; senão, a de fábrica.
+2. Confere de novo o SHA-256 dos arquivos guardados (corrompido = versão ruim, escolhe outra) e
+   roda: CSS e JS viram `blob:` e entram na página; a de fábrica carrega de `app/`.
+3. O app chama `window.iptvShell.ready()` quando monta a primeira tela (`src/shell-bridge.ts`).
+   - Versão **em teste** (baixada, ainda sem "pronto"): erro de script ou 20 s sem "pronto" =
+     marca como **ruim** (nunca mais roda nem é baixada) e recarrega na última boa (ou na de
+     fábrica). TV desligada antes do "pronto" conta tentativa; com 2 tentativas sem "pronto" a
+     versão também vira ruim.
+   - **Última boa** que falha ganha mais uma chance (volta a "em teste") antes de virar ruim:
+     uma abertura lenta não condena uma versão que já funcionou.
+4. 5 s depois do "pronto" procura versão nova: manifest com prazo de 8 s e sem cache; assinatura
+   conferida antes de ler qualquer campo; arquivos baixados (prazo de 60 s cada), com tamanho e
+   SHA-256 conferidos, gravados no IndexedDB. A nova roda **na próxima abertura**.
+   A TV costuma suspender o app em vez de fechá-lo; por isso, ao voltar ao app depois de 30 min
+   fora com versão nova baixada, a casca recarrega nela, e depois de 6 h fora procura de novo.
+5. Sem internet nada muda: abre a última boa (ou a de fábrica). A rede nunca segura a abertura.
+
+Ficam guardadas só a última boa e a mais nova (as outras são apagadas). `.wgt` novo com versão
+de fábrica mais nova que a baixada ganha dela.
+
+**Versão:** `version` do `package.json` + número do build do CI (`github.run_number`); a TV
+compara os dois, nessa ordem. Mesmo sem subir o `package.json`, cada push publica um build maior.
+
+**Manifest** (`<site>/tv/manifest.json`): `{ format: 1, payload, signature }`. `payload` é o JSON
+da versão em base64 (`app`, `version`, `build`, `minShell`, `scripts`, `styles` e `files` com
+caminho, tamanho e SHA-256); `signature` é ECDSA P-256 + SHA-256 (r ‖ s em base64) sobre esses
+bytes exatos (sem JSON canônico para acertar, e manifest e assinatura chegam num arquivo só).
+Arquivos em `<site>/tv/releases/<versão>-<build>/`. Caminhos só relativos, `.js`/`.css`, sem `..`.
+
+**Criptografia na TV:** usa `crypto.subtle` (WebCrypto) quando existe. O Tizen roda o app de
+`file://`, que nem todo Chromium trata como contexto seguro, e nesse caso `crypto.subtle` some;
+então há uma implementação **pura** em TypeScript (`shell/sha256.ts`, `shell/p256.ts`, só
+verificação, com BigInt do Chromium 67+). Ela é conferida nos testes contra os vetores do NIST e
+contra o `node:crypto` (chaves aleatórias, assinaturas e chaves adulteradas, valores fora da
+faixa). O mesmo caminho puro é o que o CI usa para conferir o manifest antes de publicar. Sem
+WebCrypto e sem BigInt a casca não atualiza (roda o que já tem).
+
+**Contrato casca × app** (`shell/contract.ts`): `SHELL_VERSION` (versão da casca) e
+`APP_MIN_SHELL` (casca mínima que o app precisa; vai no manifest como `minShell`). Casca mais
+velha que o `minShell` ignora a versão e fica na que tem. Só suba `APP_MIN_SHELL` se o app passar
+a depender de algo novo da casca. O app não pode ter imagem/fonte em arquivo separado (rodando de
+`blob:`, caminho relativo não resolve): o build falha se aparecer algo em `dist/app/assets` além
+do JS/CSS de entrada. Polyfills e `webapis.js` são da casca.
+
+### Segurança (CSP e chave)
+
+- `config.xml`: `script-src 'self' file: blob:` e `style-src ... blob:`. O `blob:` é o mínimo para
+  rodar código que não veio no pacote; continua sem `'unsafe-eval'`, sem `'unsafe-inline'` em
+  script e sem host remoto em `script-src` (a página nunca carrega script direto da internet).
+  `connect-src *` já existia (servidores Xtream de qualquer domínio) e cobre o GitHub Pages.
+- **Impacto:** o código baixado roda com os mesmos poderes do app: lê a conta Xtream do
+  `localStorage`, acessa a rede e o player. Quem tiver a **chave privada** consegue mandar código
+  para todas as TVs instaladas. A proteção é a assinatura: sem a chave, adulterar o Pages, o DNS
+  ou o caminho de rede só faz a TV recusar (manifest com outra assinatura, hash diferente). O
+  `blob:` em si não abre porta nova: para criar um blob é preciso já estar rodando código na página.
+- A chave privada **nunca** vai para o git: fica em `~/.iptvmac-tv/` (permissão 600), num cofre de
+  senhas e no segredo `TV_UPDATE_SIGNING_KEY` do GitHub Actions. Só o workflow da `main`/tags a usa.
+- Replay de manifest antigo não faz a TV voltar de versão: ela só instala versão maior que todas
+  as que tem. A assinatura cobre o nome do app (`app: "iptvmac-tv"`).
+
+### Ativar (uma vez, dono do repositório)
+
+1. Gerar o par de chaves (no Mac, fora do CI):
+   ```bash
+   cd tv
+   npm run update:keys
+   ```
+   Grava a privada em `~/.iptvmac-tv/update-signing-key.pem` (não imprime) e a pública em
+   `shell/update-public-key.ts`. Guarde a privada num cofre de senhas: perdeu, as TVs precisam de
+   um `.wgt` novo com outra chave.
+2. Segredo do GitHub (lê do arquivo, nada aparece na tela):
+   ```bash
+   gh secret set TV_UPDATE_SIGNING_KEY --repo <dono>/IPTVMac < ~/.iptvmac-tv/update-signing-key.pem
+   ```
+3. GitHub Pages: _Settings > Pages > Build and deployment > Source: **GitHub Actions**_. Para
+   publicar também por tag `tv-v*`, inclua a regra de tag em _Settings > Environments >
+   github-pages > Deployment branches and tags_ (por padrão só a branch padrão publica).
+4. Commitar `shell/update-public-key.ts` na `main`. O workflow `.github/workflows/tv-pages.yml`
+   roda lint, typecheck, testes, prettier e build, assina o manifest e publica.
+   Confira `https://<usuario>.github.io/IPTVMac/tv/manifest.json`.
+   Antes da ativação (chave `null` e sem segredo) o workflow roda só o CI e não publica; com só
+   um dos dois configurado, ou segredo que não bate com a chave, ele falha.
+5. Gerar e instalar o `.wgt` com a chave pública nova (`npm run package` + `tizen install`), uma vez.
+   Até aqui a TV com `.wgt` antigo (sem casca) não se atualiza.
+
+URL do manifest: `shell/update-config.ts` (troque com `TV_UPDATE_MANIFEST_URL` no build; só https).
+Com `UPDATE_PUBLIC_KEY = null` a casca roda só a versão de fábrica (atualização desligada).
+
+### Publicar, desfazer, trocar a chave
+
+- **Publicar:** push na `main` que mexa em `tv/` (ou tag `tv-v<versão do package.json>`). Cada
+  execução gera um build maior; as TVs baixam na próxima abertura.
+- **Desfazer:** a TV nunca volta de versão por ordem do servidor. Reverta o commit e deixe o
+  workflow publicar (o build novo, com número maior, leva o código antigo). Versão que quebrar na
+  abertura a própria TV descarta sozinha.
+- **Trocar a chave:** `npm run update:keys -- --rotate`, atualizar o segredo e reinstalar o `.wgt`
+  em cada TV (a casca antiga só aceita a chave antiga).
+- **Mudar a casca** (`shell/`): sobe `SHELL_VERSION` se o app for depender da mudança e reinstale o
+  `.wgt`; o código em `shell/` não chega à TV pelo Pages.
 
 ## Decisões e limites
 
@@ -134,10 +250,10 @@ funciona sozinho, sem o Mac. A TV precisa de nova instalação só para atualiza
 - **Player:** AVPlay na TV (mp4, mkv, ts, HLS com hardware). Ao vivo: `.ts`, com `.m3u8` como
   alternativa. Erros só com código fixo. AVPlay não desenha legenda: o app desenha o texto.
 - **CSP do pacote (`tizen/config.xml`):** rede aberta (`connect-src`, `img-src`, `media-src`
-  `*`) porque o servidor Xtream é qualquer um, muitas vezes HTTP; código só do pacote
-  (`script-src 'self' file:`, sem `'unsafe-inline'` nem eval; `file:` é para o
-  `$WEBAPIS/webapis.js`), `object-src 'self'` (o `<object>` do AVPlay) e sem
-  `allow-navigation`. Perfil `tv` (é o que os modelos `tv-samsung` do SDK usam; `tv-samsung` é o
+  `*`) porque o servidor Xtream é qualquer um, muitas vezes HTTP; código do pacote ou baixado e
+  assinado (`script-src 'self' file: blob:`, sem `'unsafe-inline'` nem eval; `file:` é para o
+  `$WEBAPIS/webapis.js`, `blob:` para a atualização automática), `object-src 'self'` (o
+  `<object>` do AVPlay) e sem `allow-navigation`. Perfil `tv` (é o que os modelos `tv-samsung` do SDK usam; `tv-samsung` é o
   nome da plataforma no Tizen Studio, não do perfil no `config.xml`).
 - **Bundle clássico (IIFE), não módulo ES:** o `.wgt` roda de `file://`, onde
   `<script type="module" crossorigin>` falha. Sem code splitting.

@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2018",
-    "lib": ["ES2018", "DOM", "DOM.Iterable"],
+    "lib": ["ES2018", "ES2020.BigInt", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -19,5 +19,5 @@
     "noEmit": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "vite.config.ts", "dev", "scripts/**/*.ts"]
+  "include": ["src", "shell", "vite.config.ts", "vite.shell.config.ts", "dev", "scripts/**/*.ts"]
 }

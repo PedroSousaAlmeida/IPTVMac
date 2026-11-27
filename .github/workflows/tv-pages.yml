@@ -1,0 +1,138 @@
+# Publica o app da TV (tv/) no GitHub Pages com manifest assinado, para a casca instalada na TV
+# se atualizar sozinha. Ver tv/README.md, "Atualização automática".
+#
+# Pré-requisitos (feitos uma vez pelo dono do repositório):
+#   - Settings > Pages > Source: GitHub Actions
+#   - Segredo TV_UPDATE_SIGNING_KEY (chave privada gerada por `npm run update:keys`)
+#   - Chave pública commitada em tv/shell/update-public-key.ts
+# Antes da ativação (sem chave pública e sem segredo) roda só o CI e não publica. Com só um dos
+# dois, ou com segredo que não bate com a chave pública, o job falha e nada é publicado.
+name: TV (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    # Filtro de caminho não vale para tags: tag tv-v* sempre roda.
+    paths:
+      - 'tv/**'
+      - '.github/workflows/tv-pages.yml'
+    tags: ['tv-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Um deploy por vez; nunca cancela um em andamento (Pages pela metade = TV baixando 404).
+concurrency:
+  group: tv-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Lint, testes, build e manifest assinado
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+    defaults:
+      run:
+        working-directory: tv
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: tv/.nvmrc
+          cache: npm
+          cache-dependency-path: tv/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run format:check
+
+      - name: Atualização automática ativada?
+        id: gate
+        env:
+          HAS_SECRET: ${{ secrets.TV_UPDATE_SIGNING_KEY != '' }}
+        run: |
+          if grep -Eq 'UPDATE_PUBLIC_KEY: string \| null = null;' shell/update-public-key.ts; then
+            has_public=false
+          else
+            has_public=true
+          fi
+          if [ "$has_public" = false ] && [ "$HAS_SECRET" = false ]; then
+            echo "::notice::Atualização automática não ativada (sem chave pública e sem segredo): só CI, nada publicado."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$has_public" = true ] && [ "$HAS_SECRET" = true ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Chave pública (tv/shell/update-public-key.ts) e segredo TV_UPDATE_SIGNING_KEY precisam existir juntos."
+            exit 1
+          fi
+
+      - name: Tag confere com a versão do package.json
+        if: startsWith(github.ref, 'refs/tags/tv-v')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          expected="tv-v$(node -p "require('./package.json').version")"
+          if [ "$REF_NAME" != "$expected" ]; then
+            echo "::error::A tag $REF_NAME não bate com o package.json ($expected)."
+            exit 1
+          fi
+
+      # O número do build (run_number) só cresce: mesma versão do package.json publicada de novo
+      # ainda chega às TVs (elas comparam versão e depois build).
+      - name: Build (app + casca)
+        env:
+          TV_BUILD_NUMBER: ${{ github.run_number }}
+        run: npm run build
+
+      - name: Manifest assinado
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          TV_BUILD_NUMBER: ${{ github.run_number }}
+          TV_UPDATE_SIGNING_KEY: ${{ secrets.TV_UPDATE_SIGNING_KEY }}
+        run: npm run update:manifest
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        if: steps.gate.outputs.publish == 'true'
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          path: tv/pages
+
+      - name: Resumo
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          TV_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          {
+            echo "### App da TV publicado"
+            echo ""
+            echo "- Versão: \`${version}+${TV_BUILD_NUMBER}\`"
+            echo "- Manifest: \`<site do Pages>/tv/manifest.json\`"
+            echo "- As TVs baixam na próxima abertura do app (ou ao voltar ao app depois de horas)."
+            echo "- Rollback: as TVs nunca voltam de versão sozinhas por ordem do servidor. Para"
+            echo "  desfazer, reverta o commit na main: o novo build (número maior) leva o código antigo."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Publicar no GitHub Pages
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

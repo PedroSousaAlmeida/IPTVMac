@@ -10,18 +10,22 @@ import { loadEnv } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
+const distShell = join(dist, 'shell');
+const distApp = join(dist, 'app');
 const stage = join(root, 'tizen', '.buildResult', 'app');
 const profile = process.env.TIZEN_PROFILE || 'IPTVMac';
 
-if (!existsSync(join(dist, 'index.html'))) {
-  console.error('dist/index.html não existe. Rode `npm run build` antes.');
+if (!existsSync(join(distShell, 'index.html')) || !existsSync(join(distApp, 'assets'))) {
+  console.error('dist/shell ou dist/app não existe. Rode `npm run build` antes.');
   process.exit(1);
 }
 
-// 1) Monta a pasta do pacote: build + config.xml + ícone.
+// 1) Monta a pasta do pacote: casca (index.html + loader.js + polyfills.js) na raiz, a versão
+//    de fábrica do app em app/ (só os assets: quem carrega é a casca), config.xml e ícone.
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-cpSync(dist, stage, { recursive: true });
+cpSync(distShell, stage, { recursive: true });
+cpSync(join(distApp, 'assets'), join(stage, 'app', 'assets'), { recursive: true });
 cpSync(join(root, 'tizen', 'config.xml'), join(stage, 'config.xml'));
 cpSync(join(root, 'tizen', 'icon.png'), join(stage, 'icon.png'));
 console.log(`Pasta do pacote pronta: ${stage}`);

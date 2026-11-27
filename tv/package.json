@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite --host localhost",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build": "tsc -p tsconfig.json --noEmit && vite build && vite build -c vite.shell.config.ts",
     "preview": "vite preview --host localhost",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -18,7 +18,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "icon": "node scripts/make-icon.mjs",
-    "package": "npm run build && node scripts/package-tizen.mjs"
+    "package": "npm run build && node scripts/package-tizen.mjs",
+    "update:keys": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/make-update-keys.ts",
+    "update:manifest": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/make-update.ts"
   },
   "dependencies": {
     "idb-keyval": "^6.3.0",
