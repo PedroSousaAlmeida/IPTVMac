@@ -44,7 +44,7 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - Com 99,9% da lista em mp4, o AVPlayer cobre quase tudo. libmpv/VLCKit (Fase 2) fica para os poucos mkv/avi; até lá, IINA.
 
 ### 2026-11-27: revisão cruzada com outro modelo antes de publicar
-- Gemini (Antigravity) revisou o código feito pela equipe Claude e achou 11 problemas reais (senha no cache HTTP, corrida cache × rede, Enter na busca antes do debounce, overflow no decoder, etc.). Todos corrigidos.
+- Um segundo modelo de IA, diferente do que escreveu o código, revisou e achou 11 problemas reais (senha no cache HTTP, corrida cache × rede, Enter na busca antes do debounce, overflow no decoder, etc.). Todos corrigidos.
 - **Padrão:** antes de publicar/abrir PR, pedir revisão a um modelo diferente do que escreveu o código.
 
 ### 2026-11-27: repositório público no GitHub
@@ -67,7 +67,7 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - Tizen só aceita app web (HTML/JS) ou .NET; não há Swift nem SwiftUI lá. Swift roda em Windows/Linux, mas SwiftUI/AppKit/Keychain são só Apple.
 - Se um dia houver versão para a TV, será um projeto separado (app web Tizen) reaproveitando a lógica (API Xtream, cache, busca), não o código. Alternativas sem código: AirPlay 2 do Mac para a TV, ou um Fire TV/Google TV.
 
-### 2026-11-27: arquitetura do render da mpv (revisão Gemini)
+### 2026-11-27: arquitetura do render da mpv (revisão cruzada)
 - Camada GL (`CAOpenGLLayer`) com contexto CGL fixo criado no init; `mpv_render_context` criado antes do `loadfile`; desenho (`[self display]`) numa fila serial própria com o contexto travado, como o IINA. Main thread livre durante o vídeo.
 - Título do vídeo passado como opção de inicialização (nunca derivado da URL, que tem a senha).
 
@@ -111,13 +111,13 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 ### 2026-11-27: histórico e favoritos separados por conta (como perfis)
 - Decisão do usuário: cada conta (servidor + usuário) tem seu próprio histórico, favoritos e "continuar assistindo". Trocar de conta troca as listas; nada é apagado, voltar para a conta traz tudo de volta.
 
-### 2026-11-27: troca de canal segura na mesma mpv (revisão Gemini)
+### 2026-11-27: troca de canal segura na mesma mpv (revisão cruzada)
 - Cada `load` ganha uma geração (via `playlist_entry_id` da mpv); eventos de cargas antigas (início, falha, fim do arquivo anterior) são descartados. Trocar de canal zera a pausa.
 - Comandos que mexem no handle da mpv (título → start → loadfile) passam por uma fila serial do `MpvCore`, na ordem, sem bloquear a main thread.
 - Ao vivo: fim de stream mostra "Reconectar"; falha ao iniciar o player não deixa spinner infinito.
 
 ### 2026-11-27: app para TV Samsung (Tizen) na pasta `tv/` deste repositório
-- **Por quê:** a TV do pai (Samsung 2020, Tizen 5.5) fica em outra casa e precisa funcionar sozinha, pelo controle remoto. Tizen só roda app web, então é um app novo, mas no mesmo repositório (o usuário não quer outro repo) e com as mesmas regras de API/decoder/segurança deste documento.
+- **Por quê:** a TV de destino (Samsung 2020, Tizen 5.5) fica em outro endereço e precisa funcionar sozinha, pelo controle remoto. Tizen só roda app web, então é um app novo, mas no mesmo repositório (decisão: um repo só) e com as mesmas regras de API/decoder/segurança deste documento.
 - **Stack** (seguindo os padrões aprovados do vault para web, mesmo sendo projeto pessoal): React + Vite + TypeScript `strict` sem `any`, Node 22, ESLint + Prettier, Vitest, arquivos em kebab-case. Build com alvo do Chromium do Tizen 5.5 (`chrome69`). Navegação espacial pelo controle (setas/OK/Voltar/números/coloridas) e listas virtualizadas.
 - **Player:** `webapis.avplay` (player nativo da Samsung: mp4, mkv, ts, HLS com hardware). No navegador de desenvolvimento, `<video>` só como substituto para mp4.
 - **Desenvolvimento:** roda no navegador do Mac via Vite; um proxy só de desenvolvimento contorna o CORS dos servidores Xtream (na TV o `config.xml` libera o acesso). Teste final no emulador do Tizen Studio e depois na TV, instalando pelo Modo Desenvolvedor.
@@ -127,4 +127,4 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 ### 2026-11-27: Tizen Studio no Mac (Apple Silicon)
 - Tizen Studio 6.1 (CLI) em `~/tizen-studio`, com TV Web app development 10.0, TV Extension Tools, Certificate Manager e Samsung Certificate Extension. As ferramentas são x86_64 e rodam pelo Rosetta 2.
 - Sem emulador: o emulador de TV do Tizen não roda em Apple Silicon. Desenvolvimento e testes no navegador do Mac (Vite + servidor Xtream falso); teste final na TV real.
-- O certificado Samsung (autor + distribuidor) precisa de login na conta Samsung e do DUID da TV: é feito com a TV conectada pelo `sdb`, na casa do pai.
+- O certificado Samsung (autor + distribuidor) precisa de login na conta Samsung e do DUID da TV: é feito com a TV conectada pelo `sdb`, no local da TV.

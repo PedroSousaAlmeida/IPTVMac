@@ -1,3 +1,4 @@
+import { isRecord } from '../api/flex';
 import type { KeyValueStore } from './kv-store';
 import { Observable } from './observable';
 
@@ -86,8 +87,8 @@ function finite(n: unknown): n is number {
 }
 
 function readProgress(value: unknown): Progress | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const v = value as Record<string, unknown>;
+  if (!isRecord(value)) return null;
+  const v = value;
   if (v.kind !== 'movie' && v.kind !== 'episode') return null;
   if (!finite(v.id) || !finite(v.position) || !finite(v.duration) || !finite(v.updatedAt))
     return null;
@@ -111,23 +112,21 @@ function readIds(value: unknown): number[] {
 
 /** Lê o que veio do IndexedDB sem confiar no formato. */
 export function readUserData(value: unknown): UserData {
-  if (typeof value !== 'object' || value === null) return EMPTY;
-  const v = value as Record<string, unknown>;
+  if (!isRecord(value)) return EMPTY;
+  const v = value;
   if (v.v !== DATA_VERSION) return EMPTY;
   const progress: Record<string, Progress> = {};
-  if (typeof v.progress === 'object' && v.progress !== null) {
-    const raw = v.progress as Record<string, unknown>;
+  if (isRecord(v.progress)) {
+    const raw = v.progress;
     for (const key of Object.keys(raw)) {
       const p = readProgress(raw[key]);
       if (p) progress[progressKey(p.kind, p.id)] = p;
     }
   }
-  const fav = (
-    typeof v.favorites === 'object' && v.favorites !== null ? v.favorites : {}
-  ) as Record<string, unknown>;
+  const fav = isRecord(v.favorites) ? v.favorites : {};
   const hidden: Record<string, number> = {};
-  if (typeof v.hidden === 'object' && v.hidden !== null) {
-    const raw = v.hidden as Record<string, unknown>;
+  if (isRecord(v.hidden)) {
+    const raw = v.hidden;
     for (const key of Object.keys(raw)) {
       const t = raw[key];
       if (finite(t)) hidden[key] = t;
@@ -185,6 +184,21 @@ export function selectRecent(data: UserData, kind: ShelfKind, limit = RECENT_LIM
 }
 
 /**
+ * Último episódio tocado ou marcado como visto de uma série, direto do progresso: ignora
+ * "Remover dos recentes" e o limite de RECENT_LIMIT (esconder da lista não muda o próximo episódio).
+ */
+export function selectLastEpisode(data: UserData, seriesId: number): Progress | null {
+  let best: Progress | null = null;
+  for (const key of Object.keys(data.progress)) {
+    const p = data.progress[key];
+    if (!p || p.kind !== 'episode' || p.seriesId !== seriesId) continue;
+    if (!p.watched && p.position <= 0) continue;
+    if (!best || p.updatedAt > best.updatedAt) best = p;
+  }
+  return best;
+}
+
+/**
  * Histórico, favoritos e último canal da conta atual, no IndexedDB (uma chave por conta).
  * Snapshot imutável para `useSyncExternalStore`; gravação agrupada (debounce) para não escrever a
  * cada atualização de posição do player.
@@ -195,6 +209,8 @@ export class UserDataStore extends Observable<UserDataState> {
   private readonly saveDelayMs: number;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private loadToken = 0;
+  /** Mudanças feitas enquanto a conta ainda carrega do IndexedDB: aplicadas ao terminar. */
+  private pending: ((s: UserDataState) => UserDataState)[] = [];
 
   constructor(kv: KeyValueStore, options: { now?: () => number; saveDelayMs?: number } = {}) {
     super({ ...EMPTY, accountKey: null, loaded: false });
@@ -210,8 +226,11 @@ export class UserDataStore extends Observable<UserDataState> {
   /** Troca de conta: grava o pendente da anterior e carrega a nova. */
   async setAccount(account: string | null): Promise<void> {
     if (account === this.getSnapshot().accountKey) return;
-    await this.flush();
+    // Token antes do flush: se outra troca começar durante o flush, a mais recente vence.
     const token = ++this.loadToken;
+    await this.flush();
+    if (token !== this.loadToken) return;
+    this.pending = [];
     this.setState({ ...EMPTY, accountKey: account, loaded: account === null });
     if (!account) return;
     const data = await this.kv
@@ -219,12 +238,21 @@ export class UserDataStore extends Observable<UserDataState> {
       .then(readUserData)
       .catch(() => EMPTY);
     if (token !== this.loadToken) return;
-    this.setState({ ...data, accountKey: account, loaded: true });
+    let next: UserDataState = { ...data, accountKey: account, loaded: true };
+    const pending = this.pending;
+    this.pending = [];
+    for (const change of pending) next = change(next);
+    this.setState(next);
+    if (pending.length > 0) this.scheduleSave();
   }
 
   private update(change: (s: UserDataState) => UserDataState): void {
     const s = this.getSnapshot();
-    if (!s.accountKey || !s.loaded) return;
+    if (!s.accountKey) return;
+    if (!s.loaded) {
+      this.pending.push(change);
+      return;
+    }
     this.setState(change(s));
     this.scheduleSave();
   }
@@ -281,7 +309,8 @@ export class UserDataStore extends Observable<UserDataState> {
         watched: reachedEnd || (previous?.watched ?? false),
         updatedAt: this.now(),
       };
-      if (input.seriesId !== undefined) p.seriesId = input.seriesId;
+      const seriesId = input.seriesId ?? previous?.seriesId;
+      if (seriesId !== undefined) p.seriesId = seriesId;
       const poster = input.posterUrl ?? previous?.posterUrl;
       if (poster) p.posterUrl = poster;
       return { ...s, progress: prune({ ...s.progress, [key]: p }) };
@@ -313,7 +342,8 @@ export class UserDataStore extends Observable<UserDataState> {
         watched: true,
         updatedAt: this.now(),
       };
-      if (input.seriesId !== undefined) p.seriesId = input.seriesId;
+      const seriesId = input.seriesId ?? previous?.seriesId;
+      if (seriesId !== undefined) p.seriesId = seriesId;
       const poster = input.posterUrl ?? previous?.posterUrl;
       if (poster) p.posterUrl = poster;
       return { ...s, progress: prune({ ...s.progress, [key]: p }) };

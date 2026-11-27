@@ -24,12 +24,23 @@ export function buildCredentials(fields: LoginFields): LoginFormResult {
   return { creds: { server: parsed.server, username, password } };
 }
 
-/** Preenche usuário/senha a partir de um link M3U colado no primeiro campo. */
+/**
+ * Preenche usuário/senha a partir de um link M3U colado no primeiro campo. Se o link trazia
+ * credenciais, o campo fica só com o servidor: a senha não fica em texto claro na tela.
+ */
 export function fieldsFromLink(fields: LoginFields): LoginFields {
   const parsed = parseServerLink(fields.link);
+  const hadCredentials = parsed?.username !== undefined || parsed?.password !== undefined;
   return {
-    link: fields.link,
+    link: hadCredentials && parsed.server ? parsed.server : fields.link,
     username: fields.username || parsed?.username || '',
     password: fields.password || parsed?.password || '',
   };
+}
+
+/** Texto do campo do link para a tela: esconde `password=` e `usuário:senha@` se ainda estiverem lá. */
+export function maskLink(link: string): string {
+  return link
+    .replace(/([?&]password=)[^&#]*/gi, '$1•••')
+    .replace(/(\/\/[^/@:]*:)[^/@]*@/, '$1•••@');
 }

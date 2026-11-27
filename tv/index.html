@@ -4,15 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=1920, height=1080, initial-scale=1" />
     <title>IPTV</title>
-    <script>
-      // Chromium 69 (Tizen 5.5) não tem globalThis nem queueMicrotask; algumas libs usam.
-      if (typeof globalThis === 'undefined') window.globalThis = window;
-      if (typeof queueMicrotask !== 'function') {
-        window.queueMicrotask = function (cb) {
-          Promise.resolve().then(cb);
-        };
-      }
-    </script>
+    <!-- Polyfills do Chromium 69: antes do bundle (que é defer). -->
+    <script src="/polyfills.js"></script>
     <style>
       html,
       body,

@@ -60,6 +60,7 @@ export function displayHost(server: string): string {
   try {
     return new URL(server).host;
   } catch {
-    return server;
+    // Texto que não é URL pode ter qualquer coisa (inclusive a senha): não mostra.
+    return '—';
   }
 }

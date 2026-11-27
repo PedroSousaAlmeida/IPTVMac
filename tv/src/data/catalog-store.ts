@@ -1,4 +1,5 @@
 import { errorMessage, isAborted } from '../api/errors';
+import { isRecord, type JsonRecord } from '../api/flex';
 import type { Category, LiveChannel, MediaKind, Movie, Series } from '../api/types';
 import type { XtreamClient } from '../api/xtream-client';
 import type { KeyValueStore } from './kv-store';
@@ -22,39 +23,55 @@ export interface CatalogState<T> {
   updatedAt?: number;
 }
 
-interface CacheEnvelope {
+interface CacheEnvelope<T> {
   v: 1;
   savedAt: number;
   categories: Category[];
-  items: unknown[];
+  items: T[];
 }
 
 const CACHE_VERSION = 1;
 /** Com cache recente, não baixa de novo ao abrir: o JSON de 21k itens pesa na TV. */
 export const REFRESH_AFTER_MS = 6 * 3600_000;
 
-function isItem(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.id === 'number' && typeof v.name === 'string';
+/** Campos obrigatórios de cada tipo (o resto é opcional e a UI já trata ausente). */
+const REQUIRED: { [K in MediaKind]: (v: JsonRecord) => boolean } = {
+  movie: (v) => typeof v.ext === 'string',
+  series: () => true,
+  live: (v) => typeof v.hasArchive === 'boolean',
+};
+
+/** Item do cache é confiável só se tiver o formato que o decoder gera (id inteiro ≥ 0 etc.). */
+export function isItemOf<K extends MediaKind>(kind: K, value: unknown): value is CatalogItemOf<K> {
+  if (!isRecord(value)) return false;
+  const id = value.id;
+  return (
+    typeof id === 'number' &&
+    Number.isSafeInteger(id) &&
+    id >= 0 &&
+    typeof value.name === 'string' &&
+    REQUIRED[kind](value)
+  );
 }
 
 function isCategory(value: unknown): value is Category {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.id === 'string' && typeof v.name === 'string';
+  return isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string';
 }
 
-function readEnvelope(value: unknown): CacheEnvelope | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const v = value as Record<string, unknown>;
-  if (v.v !== CACHE_VERSION || typeof v.savedAt !== 'number') return null;
-  if (!Array.isArray(v.items) || !Array.isArray(v.categories)) return null;
+export function readEnvelope<K extends MediaKind>(
+  kind: K,
+  value: unknown,
+): CacheEnvelope<CatalogItemOf<K>> | null {
+  if (!isRecord(value)) return null;
+  if (value.v !== CACHE_VERSION || typeof value.savedAt !== 'number') return null;
+  const { items, categories } = value;
+  if (!Array.isArray(items) || !Array.isArray(categories)) return null;
+  const isItem = (item: unknown): item is CatalogItemOf<K> => isItemOf(kind, item);
   return {
     v: CACHE_VERSION,
-    savedAt: v.savedAt,
-    categories: (v.categories as unknown[]).filter(isCategory),
-    items: (v.items as unknown[]).filter(isItem),
+    savedAt: value.savedAt,
+    categories: (categories as unknown[]).filter(isCategory),
+    items: (items as unknown[]).filter(isItem),
   };
 }
 
@@ -78,6 +95,8 @@ export class CatalogStore<K extends MediaKind> extends Observable<CatalogState<C
   private readonly now: () => number;
   private account: { key: string; client: XtreamClient } | null = null;
   private generation = 0;
+  /** Conta as buscas na rede: o cache lido depois de uma busca começar não pode sobrescrevê-la. */
+  private networkRuns = 0;
   private started = false;
   private abort: AbortController | null = null;
 
@@ -127,15 +146,17 @@ export class CatalogStore<K extends MediaKind> extends Observable<CatalogState<C
   private async load(gen: number): Promise<void> {
     const account = this.account;
     if (!account) return;
+    const runs = this.networkRuns;
     const cached = await this.kv
       .get(this.cacheKey(account.key))
-      .then(readEnvelope)
+      .then((value) => readEnvelope(this.kind, value))
       .catch(() => null);
-    if (gen !== this.generation) return;
+    // Trocou de conta, ou "Atualizar" começou enquanto o IndexedDB lia: a rede manda.
+    if (gen !== this.generation || runs !== this.networkRuns) return;
     if (cached) {
       this.setState({
         status: 'ready',
-        items: cached.items as CatalogItemOf<K>[],
+        items: cached.items,
         categories: cached.categories,
         refreshing: false,
         updatedAt: cached.savedAt,
@@ -148,6 +169,7 @@ export class CatalogStore<K extends MediaKind> extends Observable<CatalogState<C
   private async fetchNetwork(gen: number): Promise<void> {
     const account = this.account;
     if (!account) return;
+    this.networkRuns++;
     this.abort?.abort();
     const controller = new AbortController();
     this.abort = controller;
@@ -164,7 +186,12 @@ export class CatalogStore<K extends MediaKind> extends Observable<CatalogState<C
       if (gen !== this.generation) return;
       const savedAt = this.now();
       this.setState({ status: 'ready', items, categories, refreshing: false, updatedAt: savedAt });
-      const envelope: CacheEnvelope = { v: CACHE_VERSION, savedAt, categories, items };
+      const envelope: CacheEnvelope<CatalogItemOf<K>> = {
+        v: CACHE_VERSION,
+        savedAt,
+        categories,
+        items,
+      };
       await this.kv.set(this.cacheKey(account.key), envelope).catch(() => undefined);
     } catch (error) {
       if (gen !== this.generation || isAborted(error)) return;

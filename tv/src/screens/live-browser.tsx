@@ -99,7 +99,10 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
     setSidebarId(sidebar[index]?.id ?? 'all');
   };
   const focusedSection: SectionId = sidebar[safeSidebarIndex]?.id ?? 'all';
-  const section = useDebounced(focusedSection, 150);
+  const debouncedSection = useDebounced(focusedSection, 150);
+  // →/OK confirma a seção na hora, sem esperar o debounce (senão a tecla era engolida).
+  const [confirmedSection, setConfirmedSection] = useState<SectionId | null>(null);
+  const section = confirmedSection === focusedSection ? focusedSection : debouncedSection;
 
   const list = useMemo((): readonly LiveChannel[] => {
     switch (section) {
@@ -122,11 +125,17 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
   const retryShown = catalog.status === 'error' && channels.length === 0;
   const sortable = sectionIsSortable(section);
 
+  // Lista atual ficou vazia com o foco nela (ex.: tirou o último favorito): foco volta à barra.
+  if (zone === 'content' && list.length === 0) setZone('sidebar');
+
+  // Número digitado vale só para a lista em que foi digitado: perdeu o controle (outra aba,
+  // player, teclado, ordenação) ou trocou de seção, descarta.
   useEffect(
     () => () => {
       window.clearTimeout(digitTimer.current);
+      setDigits('');
     },
-    [],
+    [active, typing, sortMenu, section],
   );
 
   const typeDigit = (digit: number) => {
@@ -192,7 +201,10 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
               setTyping(true);
               return true;
             }
-            if (list.length > 0 && focusedSection === section) setZone('content');
+            if (focusedSection !== section) {
+              setConfirmedSection(focusedSection);
+              setZone('content');
+            } else if (list.length > 0) setZone('content');
             return true;
           case 'back':
             onFocusTabs();
@@ -242,7 +254,7 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
           <SideList
             items={sidebar}
             index={safeSidebarIndex}
-            focused={active && zone === 'sidebar'}
+            focused={active && zone === 'sidebar' && !retryShown}
             selectedId={section}
             height={SIDEBAR_HEIGHT}
             onPick={(i) => {
@@ -347,7 +359,14 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
           text={catalog.error ?? 'Verifique a internet e tente de novo.'}
           style={{ height: LIST_HEIGHT }}
         >
-          <TvButton label="Tentar de novo" primary focused={active && zone === 'sidebar'} />
+          <TvButton
+            label="Tentar de novo"
+            primary
+            focused={active && zone === 'sidebar'}
+            onClick={() => {
+              void catalog.refresh();
+            }}
+          />
         </StatusMessage>
       );
     }

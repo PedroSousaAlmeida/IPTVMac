@@ -32,5 +32,6 @@ describe('parseServerLink', () => {
   });
   it('displayHost não mostra credenciais', () => {
     expect(displayHost('http://srv.example.test:8080')).toBe('srv.example.test:8080');
+    expect(displayHost('lixo u:senha')).toBe('—');
   });
 });

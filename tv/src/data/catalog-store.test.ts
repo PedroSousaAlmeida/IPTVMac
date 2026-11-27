@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { XtreamClient } from '../api/xtream-client';
 import { categoriesFixture, vodStreamsFixture } from '../api/fixtures/xtream-fixtures';
 import type { FetchFn } from '../api/transport';
-import { CatalogStore, REFRESH_AFTER_MS } from './catalog-store';
-import { createMemoryStore } from './kv-store';
+import { CatalogStore, isItemOf, readEnvelope, REFRESH_AFTER_MS } from './catalog-store';
+import { createMemoryStore, type KeyValueStore } from './kv-store';
 
 const creds = { server: 'http://srv.example.test', username: 'u', password: 'p' };
 
@@ -100,5 +100,55 @@ describe('CatalogStore', () => {
     await settle();
     expect(server.calls).toBe(2);
     expect(store.getSnapshot().items).toHaveLength(3);
+  });
+
+  it('"Atualizar" durante a leitura do cache: o cache antigo não sobrescreve a rede', async () => {
+    const base = createMemoryStore();
+    await base.set('catalog:movie:acc', {
+      v: 1,
+      savedAt: 0,
+      categories: [],
+      items: [{ id: 1, name: 'Velho', ext: 'mp4' }],
+    });
+    let release: (() => void) | undefined;
+    const slow: KeyValueStore = {
+      ...base,
+      get: (key) =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(base.get(key));
+          };
+        }),
+    };
+    const server = { fail: false, calls: 0 };
+    const client = new XtreamClient(creds, { fetchFn: fakeServer(server), dev: false });
+    const store = new CatalogStore('movie', slow, () => REFRESH_AFTER_MS * 2);
+    store.setAccount('acc', client);
+    store.ensureLoaded();
+    const refreshing = store.refresh();
+    await refreshing;
+    release?.();
+    await settle();
+    expect(store.getSnapshot().items).toHaveLength(3);
+    expect(store.getSnapshot().items.some((m) => m.name === 'Velho')).toBe(false);
+    expect(server.calls).toBe(2);
+  });
+
+  it('cache só aceita item com o formato do tipo', () => {
+    expect(isItemOf('movie', { id: 1, name: 'A', ext: 'mp4' })).toBe(true);
+    expect(isItemOf('movie', { id: 1, name: 'A' })).toBe(false);
+    expect(isItemOf('movie', { id: -1, name: 'A', ext: 'mp4' })).toBe(false);
+    expect(isItemOf('movie', { id: 1.5, name: 'A', ext: 'mp4' })).toBe(false);
+    expect(isItemOf('live', { id: 1, name: 'C' })).toBe(false);
+    expect(isItemOf('live', { id: 1, name: 'C', hasArchive: false })).toBe(true);
+    expect(isItemOf('series', [1, 2])).toBe(false);
+    const env = readEnvelope('movie', {
+      v: 1,
+      savedAt: 1,
+      categories: [{ id: '1', name: 'X' }, ['lixo']],
+      items: [{ id: 1, name: 'A', ext: 'mp4' }, { id: 2, name: 'B' }, null],
+    });
+    expect(env?.items).toEqual([{ id: 1, name: 'A', ext: 'mp4' }]);
+    expect(env?.categories).toEqual([{ id: '1', name: 'X' }]);
   });
 });

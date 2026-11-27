@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createMemoryStore } from './kv-store';
-import { readUserData, resumePosition, shouldResume, UserDataStore } from './user-data-store';
+import type { KeyValueStore } from './kv-store';
+import {
+  readUserData,
+  resumePosition,
+  selectLastEpisode,
+  shouldResume,
+  UserDataStore,
+} from './user-data-store';
 
 async function ready(account = 'acc') {
   const kv = createMemoryStore();
@@ -104,5 +111,60 @@ describe('UserDataStore', () => {
         favorites: { live: [1, 'x'] },
       }),
     ).toMatchObject({ progress: {}, favorites: { live: [1] } });
+  });
+
+  it('próximo episódio ignora "remover dos recentes" e o limite da lista', async () => {
+    const { store, tick } = await ready();
+    store.saveProgress({ kind: 'episode', id: 11, seriesId: 9, position: 1900, duration: 2000 });
+    tick();
+    store.removeFromRecent('series', 9);
+    expect(store.recent('series')).toEqual([]);
+    expect(selectLastEpisode(store.getSnapshot(), 9)).toMatchObject({ id: 11, watched: true });
+    expect(selectLastEpisode(store.getSnapshot(), 3)).toBeNull();
+  });
+
+  it('atualizar episódio sem seriesId mantém o vínculo com a série', async () => {
+    const { store, tick } = await ready();
+    store.saveProgress({ kind: 'episode', id: 11, seriesId: 9, position: 100, duration: 2000 });
+    tick();
+    store.saveProgress({ kind: 'episode', id: 11, position: 300, duration: 2000 });
+    expect(store.getProgress('episode', 11)?.seriesId).toBe(9);
+    store.setWatched({ kind: 'episode', id: 11 }, true);
+    expect(store.getProgress('episode', 11)?.seriesId).toBe(9);
+  });
+
+  it('mudança feita enquanto a conta carrega não se perde', async () => {
+    let release: (() => void) | undefined;
+    const base = createMemoryStore();
+    const slow: KeyValueStore = {
+      ...base,
+      get: (key) =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(base.get(key));
+          };
+        }),
+    };
+    const store = new UserDataStore(slow, { saveDelayMs: 5 });
+    const loading = store.setAccount('acc');
+    await Promise.resolve();
+    store.toggleFavorite('movie', 7);
+    expect(store.getSnapshot().loaded).toBe(false);
+    release?.();
+    await loading;
+    expect(store.getSnapshot().favorites.movie).toEqual([7]);
+  });
+
+  it('trocas de conta seguidas: a última vence', async () => {
+    const kv = createMemoryStore();
+    await kv.set('user:a', { v: 1, favorites: { movie: [1] } });
+    await kv.set('user:b', { v: 1, favorites: { movie: [2] } });
+    const store = new UserDataStore(kv, { saveDelayMs: 1000 });
+    await store.setAccount('x');
+    store.toggleFavorite('live', 5); // deixa um save pendente: setAccount vai esperar o flush
+    const first = store.setAccount('a');
+    const second = store.setAccount('b');
+    await Promise.all([first, second]);
+    expect(store.getSnapshot()).toMatchObject({ accountKey: 'b', favorites: { movie: [2] } });
   });
 });

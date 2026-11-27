@@ -124,11 +124,12 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     }
   }, [source, episode]);
 
-  // Fim de filme: volta sozinho. Fim de episódio com próximo: contagem. Lido no evento 'ended'.
+  // Fim de filme ou do último episódio: volta sozinho. Episódio com próximo: contagem.
+  // Lido no evento 'ended'.
   const endRef = useRef({ closeOnEnd: source.kind === 'movie', hasNext: false, onClose });
   useEffect(() => {
     endRef.current = {
-      closeOnEnd: source.kind === 'movie',
+      closeOnEnd: source.kind !== 'live' && nextEpisode === undefined,
       hasNext: nextEpisode !== undefined,
       onClose,
     };
@@ -273,9 +274,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     };
   }, [chromeAt, sticky, chromeVisible]);
 
-  // "Próximo episódio em 10 s".
+  // "Próximo episódio em 10 s". Só reinicia o timer quando a contagem muda (não a cada render).
+  const hasNext = nextEpisode !== undefined;
   useEffect(() => {
-    if (!ended || !nextEpisode || countdown === null) return undefined;
+    if (!ended || !hasNext || countdown === null) return undefined;
     const timer = window.setTimeout(() => {
       if (countdown <= 1) goToIndex(index + 1);
       else setCountdown(countdown - 1);
@@ -283,7 +285,9 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     return () => {
       window.clearTimeout(timer);
     };
-  });
+    // goToIndex só mexe em estado (setters estáveis); recriá-lo a cada render não muda nada.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ended, hasNext, countdown, index]);
 
   useEffect(
     () => () => {
@@ -296,6 +300,12 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
   );
 
   function resetForLoad() {
+    // Seek/zap/número pendentes eram do item anterior: não podem cair no novo.
+    window.clearTimeout(seekTimer.current);
+    window.clearTimeout(zapTimer.current);
+    window.clearTimeout(digitTimer.current);
+    setPendingZap(null);
+    setDigits('');
     setTime(0);
     setDuration(0);
     setBuffering(true);
@@ -352,9 +362,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
       showChrome();
       return;
     }
-    if (paused) player.play();
-    else player.pause();
-    setPaused(!paused);
+    // O evento 'state' do player atualiza `paused`; carregando/fim/erro, a tecla não faz nada.
+    const state = player.getState();
+    if (state === 'paused') player.play();
+    else if (state === 'playing') player.pause();
     showChrome();
   }
 

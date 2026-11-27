@@ -6,8 +6,8 @@ import {
   toggleFavorite,
   useContinueWatching,
   useFavorites,
+  useLastEpisode,
   useProgress,
-  useRecent,
 } from '../data';
 import { Backdrop } from '../ui/backdrop';
 import { formatDuration, formatRating, fraction } from '../ui/format';
@@ -42,22 +42,27 @@ export function SeriesDetailScreen({ series, active, onPlay, onClose }: SeriesDe
   const favorites = useFavorites('series');
   const favorite = favorites.set.has(series.id);
   const continueEntry = useContinueWatching('series').find((e) => e.item.id === series.id);
-  const recentEntry = useRecent('series').find((e) => e.item.id === series.id);
+  const lastEpisode = useLastEpisode(series.id);
 
   const value: SeriesInfo | undefined = info.status === 'ready' ? info.value : undefined;
   const episodes = useMemo(() => value?.episodes ?? [], [value]);
   const seasons = useMemo(() => value?.seasons ?? [], [value]);
 
   const next = useMemo(
-    () => pickNextEpisode(episodes, continueEntry?.progress ?? null, recentEntry?.progress ?? null),
-    [episodes, continueEntry, recentEntry],
+    () => pickNextEpisode(episodes, continueEntry?.progress ?? null, lastEpisode),
+    [episodes, continueEntry, lastEpisode],
   );
   const nextEpisode = next ? episodes[next.index] : undefined;
 
   const [zone, setZone] = useState<Zone>('actions');
   const [actionIndex, setActionIndex] = useState(0);
   const [seasonPick, setSeasonPick] = useState<number | null>(null);
-  const [episodeIndex, setEpisodeIndex] = useState(0);
+  // O índice vale só para a temporada em que foi escolhido: se a temporada padrão mudar (terminou
+  // a última da temporada no player), começa do primeiro episódio da nova.
+  const [episodeFocus, setEpisodeFocus] = useState<{ season: number | null; index: number }>({
+    season: null,
+    index: 0,
+  });
 
   // Temporada inicial: a do episódio a continuar.
   const defaultSeason = nextEpisode?.season ?? seasons[0]?.number ?? 1;
@@ -70,6 +75,10 @@ export function SeriesDetailScreen({ series, active, onPlay, onClose }: SeriesDe
     () => episodes.filter((e) => e.season === seasonNumber),
     [episodes, seasonNumber],
   );
+  const episodeIndex = episodeFocus.season === seasonNumber ? episodeFocus.index : 0;
+  const setEpisodeIndex = (index: number) => {
+    setEpisodeFocus({ season: seasonNumber, index });
+  };
   const safeEpisode = Math.min(episodeIndex, Math.max(0, seasonEpisodes.length - 1));
 
   const actions: { id: ActionId; label: string; icon?: string; primary?: boolean }[] = [];
@@ -120,7 +129,7 @@ export function SeriesDetailScreen({ series, active, onPlay, onClose }: SeriesDe
     const season = seasons[index];
     if (!season) return;
     setSeasonPick(season.number);
-    setEpisodeIndex(0);
+    setEpisodeFocus({ season: season.number, index: 0 });
   };
 
   useRemoteKeys((key) => {

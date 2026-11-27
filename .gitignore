@@ -6,12 +6,18 @@ build/
 .review/
 Resources/AppIcon-1024.png
 Resources/AppIcon.iconset/
-# App da TV (Tizen)
+# App da TV (Tizen). Regras detalhadas em tv/.gitignore; aqui as que valem para o repo todo.
 tv/node_modules/
 tv/dist/
-tv/.env.local
-tv/.env.*.local
 *.wgt
 tv/.tizen/
 tv/tizen/.buildResult/
-tv/tizen/author*.p12
+# Contas (.env*) e certificados de assinatura, em qualquer pasta.
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.pem
+*.key
+*.csr

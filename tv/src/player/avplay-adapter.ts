@@ -1,3 +1,4 @@
+import { isRecord, type JsonRecord } from '../api/flex';
 import {
   Emitter,
   trackLabel,
@@ -19,16 +20,16 @@ export function mapAvplayError(type: string): PlayerErrorCode {
   return 'unknown';
 }
 
-function readExtra(raw: string): Record<string, unknown> {
+function readExtra(raw: string): JsonRecord {
   try {
     const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+    return isRecord(parsed) ? parsed : {};
   } catch {
     return {};
   }
 }
 
-function lang(extra: Record<string, unknown>, ...keys: string[]): string | undefined {
+function lang(extra: JsonRecord, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const v = extra[k];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -123,6 +124,13 @@ export class AvplayAdapter implements PlayerAdapter {
     }
   }
 
+  /** Falha da carga atual: fecha o AVPlay (libera o decodificador) e emite o código fixo. */
+  private failOpen(token: number, code: PlayerErrorCode): void {
+    if (token !== this.openToken) return;
+    this.closeQuietly();
+    this.fail(code);
+  }
+
   open(url: string, options: OpenOptions = {}): Promise<void> {
     const token = ++this.openToken;
     this.closeQuietly();
@@ -131,70 +139,83 @@ export class AvplayAdapter implements PlayerAdapter {
     this.live = options.live === true;
     this.setState('loading');
     this.emitter.emit('buffering', true);
-    try {
-      this.av.open(url);
-      this.opened = true;
-      this.av.setListener({
-        onbufferingstart: () => {
-          if (token === this.openToken) this.emitter.emit('buffering', true);
-        },
-        onbufferingcomplete: () => {
-          if (token === this.openToken) this.emitter.emit('buffering', false);
-        },
-        oncurrentplaytime: (ms) => {
-          if (token !== this.openToken) return;
-          this.time = ms / 1000;
-          this.emitter.emit('time', this.time);
-        },
-        onstreamcompleted: () => {
-          if (token !== this.openToken) return;
-          this.setState('ended');
-          this.emitter.emit('ended', undefined);
-        },
-        onerror: (type) => {
-          if (token === this.openToken) this.fail(mapAvplayError(type));
-        },
-        onsubtitlechange: (_duration, text) => {
-          if (token === this.openToken && this.subtitleOn) this.emitter.emit('subtitle', text);
-        },
-      });
-      this.av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
-      this.applyRect();
-      this.av.setTimeoutForBuffering(this.live ? 10 : 20);
-    } catch {
-      this.fail('unknown');
-      return Promise.reject(new Error('player'));
-    }
     return new Promise<void>((resolve, reject) => {
-      this.av.prepareAsync(
-        () => {
-          if (token !== this.openToken) {
-            resolve();
-            return;
-          }
-          this.duration = Math.max(0, this.av.getDuration() / 1000);
+      const failed = (code: PlayerErrorCode): void => {
+        this.failOpen(token, code);
+        reject(new Error('player'));
+      };
+      const begin = (): void => {
+        // Stop/destroy/novo open durante o seek inicial: não toca o stream antigo.
+        if (token !== this.openToken) {
+          resolve();
+          return;
+        }
+        try {
+          this.av.play();
+        } catch {
+          failed('unknown');
+          return;
+        }
+        this.setState('playing');
+        this.emitter.emit('buffering', false);
+        resolve();
+      };
+      const prepared = (): void => {
+        if (token !== this.openToken) {
+          resolve();
+          return;
+        }
+        try {
+          const ms = this.av.getDuration();
+          this.duration = Number.isFinite(ms) ? Math.max(0, ms / 1000) : 0;
           this.emitter.emit('duration', this.duration);
           this.emitter.emit('tracks', undefined);
           const start = options.startAt ?? 0;
-          const begin = (): void => {
-            this.safe(() => {
-              this.av.play();
-            });
-            this.setState('playing');
-            this.emitter.emit('buffering', false);
-            resolve();
-          };
           if (!this.live && start > 0 && (this.duration === 0 || start < this.duration)) {
             this.av.seekTo(Math.floor(start * 1000), begin, begin);
           } else {
             begin();
           }
-        },
-        (error) => {
-          if (token === this.openToken) this.fail(mapAvplayError(error.name));
-          reject(new Error('player'));
-        },
-      );
+        } catch {
+          failed('unknown');
+        }
+      };
+      try {
+        this.av.open(url);
+        this.opened = true;
+        this.av.setListener({
+          onbufferingstart: () => {
+            if (token === this.openToken) this.emitter.emit('buffering', true);
+          },
+          onbufferingcomplete: () => {
+            if (token === this.openToken) this.emitter.emit('buffering', false);
+          },
+          oncurrentplaytime: (ms) => {
+            if (token !== this.openToken) return;
+            this.time = ms / 1000;
+            this.emitter.emit('time', this.time);
+          },
+          onstreamcompleted: () => {
+            if (token !== this.openToken) return;
+            this.setState('ended');
+            this.emitter.emit('ended', undefined);
+          },
+          onerror: (type) => {
+            this.failOpen(token, mapAvplayError(type));
+          },
+          onsubtitlechange: (_duration, text) => {
+            if (token === this.openToken && this.subtitleOn) this.emitter.emit('subtitle', text);
+          },
+        });
+        this.av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX');
+        this.applyRect();
+        this.av.setTimeoutForBuffering(this.live ? 10 : 20);
+        this.av.prepareAsync(prepared, (error) => {
+          failed(mapAvplayError(error.name));
+        });
+      } catch {
+        failed('unknown');
+      }
     });
   }
 
@@ -214,21 +235,20 @@ export class AvplayAdapter implements PlayerAdapter {
   }
 
   seek(seconds: number): void {
-    if (this.live || !Number.isFinite(seconds)) return;
+    if (this.live || !this.opened || !Number.isFinite(seconds)) return;
     const max = this.duration > 0 ? this.duration - 1 : seconds;
     const target = Math.max(0, Math.min(seconds, max));
+    const token = this.openToken;
+    const done = (): void => {
+      if (token === this.openToken) this.emitter.emit('buffering', false);
+    };
     this.emitter.emit('buffering', true);
-    this.safe(() => {
-      this.av.seekTo(
-        Math.floor(target * 1000),
-        () => {
-          this.emitter.emit('buffering', false);
-        },
-        () => {
-          this.emitter.emit('buffering', false);
-        },
-      );
-    });
+    try {
+      this.av.seekTo(Math.floor(target * 1000), done, done);
+    } catch {
+      // Estado inválido para seek (ex.: ainda preparando): não fica "carregando" para sempre.
+      done();
+    }
   }
 
   private closeQuietly(): void {

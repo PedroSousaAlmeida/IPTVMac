@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCredentials, fieldsFromLink } from './login-form';
+import { buildCredentials, fieldsFromLink, maskLink } from './login-form';
 
 // Dados falsos: nenhum servidor real.
 const M3U = 'http://iptv.exemplo.test:8080/get.php?username=joao&password=s3nha&type=m3u_plus';
@@ -41,12 +41,28 @@ describe('buildCredentials', () => {
 });
 
 describe('fieldsFromLink', () => {
-  it('preenche usuário e senha vazios a partir do link', () => {
+  it('preenche usuário e senha vazios e tira a senha do campo do link', () => {
     expect(fieldsFromLink({ link: M3U, username: '', password: '' })).toEqual({
-      link: M3U,
+      link: 'http://iptv.exemplo.test:8080',
       username: 'joao',
       password: 's3nha',
     });
+    expect(fieldsFromLink({ link: 'http://u:p@srv.test', username: '', password: '' }).link).toBe(
+      'http://srv.test',
+    );
+  });
+
+  it('link sem credenciais fica como foi digitado', () => {
+    expect(fieldsFromLink({ link: 'exemplo.test:8080', username: '', password: '' }).link).toBe(
+      'exemplo.test:8080',
+    );
+  });
+
+  it('maskLink esconde a senha do texto mostrado', () => {
+    expect(maskLink(M3U)).not.toContain('s3nha');
+    expect(maskLink(M3U)).toContain('username=joao');
+    expect(maskLink('http://joao:s3nha@srv.test/get.php')).toBe('http://joao:•••@srv.test/get.php');
+    expect(maskLink('srv.test:8080')).toBe('srv.test:8080');
   });
 
   it('não apaga o que já foi digitado', () => {

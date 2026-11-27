@@ -15,7 +15,7 @@ const KEY_TEXT: Partial<Record<HintKey, string>> = {
   channel: 'CH',
 };
 
-/** Rodapé com as teclas que valem nesta tela (o pai do usuário usa só o controle). */
+/** Rodapé com as teclas que valem nesta tela (a navegação é só pelo controle remoto). */
 export function KeyHints({ hints }: { hints: readonly Hint[] }) {
   return (
     <div className="tv-hints">

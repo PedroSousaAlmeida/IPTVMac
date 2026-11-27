@@ -5,6 +5,7 @@ import type { CatalogItemOf, CatalogState } from './catalog-store';
 import {
   progressKey,
   selectContinueWatching,
+  selectLastEpisode,
   selectRecent,
   type FavoriteKind,
   type Progress,
@@ -108,9 +109,18 @@ export function useContinueWatching<K extends ShelfKind>(kind: K): ShelfEntry<Sh
   return useShelf(kind, selectContinueWatching);
 }
 
+/** Referência estável: uma arrow criada no render invalidaria o memo de `useShelf` a cada tecla. */
+const selectRecentDefault: typeof selectContinueWatching = (d, k) => selectRecent(d, k);
+
 /** Assistidos recentemente (inclui vistos), mais recente primeiro. */
 export function useRecent<K extends ShelfKind>(kind: K): ShelfEntry<ShelfItem<K>>[] {
-  return useShelf(kind, (d, k) => selectRecent(d, k));
+  return useShelf(kind, selectRecentDefault);
+}
+
+/** Último episódio tocado/visto da série (sem filtro de "remover dos recentes" nem limite). */
+export function useLastEpisode(seriesId: number): Progress | null {
+  const data = useUserData();
+  return useMemo(() => selectLastEpisode(data, seriesId), [data, seriesId]);
 }
 
 export function useLastChannel(): { lastChannel?: number; recentChannels: readonly number[] } {

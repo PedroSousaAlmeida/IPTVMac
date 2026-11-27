@@ -17,10 +17,14 @@
   <icon src="icon.png"/>
   <content src="index.html"/>
 
-  <!-- Servidores IPTV são de qualquer domínio, muitas vezes HTTP puro. -->
+  <!--
+    Servidores IPTV são de qualquer domínio, muitas vezes HTTP puro: rede (API, capas, vídeo)
+    fica aberta. Código só do pacote: script-src sem host remoto nem 'unsafe-inline'/eval
+    (file: cobre o $WEBAPIS/webapis.js, que a TV serve do sistema de arquivos local).
+    Sem allow-navigation: a página nunca navega para fora do pacote.
+  -->
   <access origin="*" subdomains="true"/>
-  <tizen:allow-navigation>*</tizen:allow-navigation>
-  <tizen:content-security-policy>default-src * 'self' data: blob: 'unsafe-inline'; img-src * data: blob:; media-src * blob:; connect-src *;</tizen:content-security-policy>
+  <tizen:content-security-policy>default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * blob:; connect-src *; object-src 'self'; frame-src 'none'; base-uri 'self'; form-action 'none'</tizen:content-security-policy>
 
   <tizen:privilege name="http://tizen.org/privilege/internet"/>
   <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>

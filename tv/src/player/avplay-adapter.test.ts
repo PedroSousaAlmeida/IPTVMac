@@ -172,6 +172,87 @@ describe('AvplayAdapter', () => {
   });
 });
 
+describe('AvplayAdapter: falhas', () => {
+  it('falha depois do open fecha o AVPlay e rejeita', async () => {
+    const { fake, player, events } = setup();
+    fake.av.setDisplayMethod = () => {
+      throw new Error('estado inválido');
+    };
+    await expect(player.open('x')).rejects.toThrow('player');
+    expect(fake.calls).toEqual(['open', 'stop', 'close']);
+    expect(events.error).toEqual(['unknown']);
+    expect(player.getState()).toBe('error');
+  });
+
+  it('prepareAsync que lança na hora vira erro (sem spinner infinito)', async () => {
+    const { fake, player, events } = setup();
+    fake.av.prepareAsync = () => {
+      throw new Error('WebAPIException');
+    };
+    await expect(player.open('x')).rejects.toThrow('player');
+    expect(fake.calls.slice(-2)).toEqual(['stop', 'close']);
+    expect(events.error).toEqual(['unknown']);
+  });
+
+  it('erro do prepare e onerror fecham o player', async () => {
+    const { fake, player, events } = setup();
+    const opening = player.open('x');
+    fake.prepare()?.fail({ name: 'PLAYER_ERROR_CONNECTION_FAILED', message: '' });
+    await expect(opening).rejects.toThrow('player');
+    expect(fake.calls.slice(-2)).toEqual(['stop', 'close']);
+    expect(events.error).toEqual(['network']);
+
+    const again = player.open('y');
+    fake.prepare()?.ok();
+    await again;
+    fake.listener().onerror?.('PLAYER_ERROR_NOT_SUPPORTED_FILE');
+    expect(fake.calls.slice(-2)).toEqual(['stop', 'close']);
+    expect(events.error).toEqual(['network', 'unsupported']);
+  });
+
+  it('getDuration que lança no prepare vira erro', async () => {
+    const { fake, player, events } = setup();
+    fake.av.getDuration = () => {
+      throw new Error('x');
+    };
+    const opening = player.open('x');
+    fake.prepare()?.ok();
+    await expect(opening).rejects.toThrow('player');
+    expect(events.error).toEqual(['unknown']);
+    expect(fake.calls).not.toContain('play');
+  });
+
+  it('stop durante o seek inicial não toca o stream antigo', async () => {
+    const { fake, player } = setup();
+    let seekDone: (() => void) | undefined;
+    fake.av.seekTo = (_ms, ok) => {
+      seekDone = ok;
+    };
+    const opening = player.open('x', { startAt: 100 });
+    fake.prepare()?.ok();
+    player.stop();
+    seekDone?.();
+    await opening;
+    expect(fake.calls).not.toContain('play');
+    expect(player.getState()).toBe('idle');
+  });
+
+  it('seek que lança não deixa "carregando" para sempre', async () => {
+    const { fake, player } = setup();
+    const buffering: boolean[] = [];
+    player.on('buffering', (b) => buffering.push(b));
+    const opening = player.open('x');
+    fake.prepare()?.ok();
+    await opening;
+    buffering.length = 0;
+    fake.av.seekTo = () => {
+      throw new Error('x');
+    };
+    player.seek(30);
+    expect(buffering).toEqual([true, false]);
+  });
+});
+
 describe('utilitários do player', () => {
   it('mapeia erros', () => {
     expect(mapAvplayError('PLAYER_ERROR_NOT_SUPPORTED_FILE')).toBe('unsupported');
@@ -199,5 +280,10 @@ describe('utilitários do player', () => {
     off();
     e.emit('time', 2);
     expect(got).toEqual([1]);
+    const states: string[] = [];
+    e.on('state', (st) => states.push(st));
+    e.clear();
+    e.emit('state', 'playing');
+    expect(states).toEqual([]);
   });
 });

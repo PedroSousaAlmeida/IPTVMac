@@ -36,10 +36,13 @@ declare global {
     ondrmevent?: (drmEvent: string, drmData: unknown) => void;
   }
 
-  interface AVPlayError {
+  /** Erro das Web APIs do Tizen/Samsung (WebAPIException): `name` é o código. */
+  interface TizenWebAPIError {
     name: string;
     message: string;
   }
+
+  type AVPlayError = TizenWebAPIError;
 
   interface AVPlayManager {
     open(url: string): void;
@@ -88,7 +91,7 @@ declare global {
     registerKeyBatch(
       keyNames: string[],
       onSuccess?: () => void,
-      onError?: (error: AVPlayError) => void,
+      onError?: (error: TizenWebAPIError) => void,
     ): void;
   }
 

@@ -4,7 +4,7 @@ import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
 import { OnscreenKeyboard } from '../ui/onscreen-keyboard';
 import { TvButton } from '../ui/tv-button';
-import { buildCredentials, fieldsFromLink, type LoginFields } from './login-form';
+import { buildCredentials, fieldsFromLink, maskLink, type LoginFields } from './login-form';
 
 interface LoginScreenProps {
   initial?: Partial<LoginFields>;
@@ -134,7 +134,12 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
         {(['link', 'username', 'password'] as const).map((name, index) => {
           const focused = focus === index && !busy;
           const value = fields[name];
-          const shown = name === 'password' ? '•'.repeat(value.length) : value;
+          const shown =
+            name === 'password'
+              ? '•'.repeat(value.length)
+              : name === 'link'
+                ? maskLink(value)
+                : value;
           return (
             <div
               key={name}

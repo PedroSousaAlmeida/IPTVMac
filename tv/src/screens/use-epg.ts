@@ -22,7 +22,7 @@ export function useClock(): number {
 
 /**
  * Agora/a seguir de um canal. Pede o guia só enquanto o componente está montado (linha visível),
- * com atraso e cancelamento; concorrência e cache ficam no EpgStore do Sabito.
+ * com atraso e cancelamento; concorrência e cache ficam no EpgStore.
  * `undefined` = ainda carregando.
  */
 export function useNowNext(channel: LiveChannel, clock: number): NowNext | undefined {

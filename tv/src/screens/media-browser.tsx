@@ -114,7 +114,10 @@ export function MediaBrowser<K extends MediaKind>({
   };
   // Segurar a seta pela barra lateral não refiltra 21 mil itens a cada passo.
   const focusedSection: SectionId = sidebar[safeSidebarIndex]?.id ?? 'all';
-  const section = useDebounced(focusedSection, 150);
+  const debouncedSection = useDebounced(focusedSection, 150);
+  // →/OK confirma a seção na hora, sem esperar o debounce (senão a tecla era engolida).
+  const [confirmedSection, setConfirmedSection] = useState<SectionId | null>(null);
+  const section = confirmedSection === focusedSection ? focusedSection : debouncedSection;
 
   const cells = useMemo((): Cell<ItemOf<K>>[] => {
     switch (section) {
@@ -146,6 +149,10 @@ export function MediaBrowser<K extends MediaKind>({
   const sectionLabel = sidebar.find((e) => e.id === section)?.label ?? 'Todos';
   const retryShown = catalog.status === 'error' && items.length === 0;
   const sortable = sectionIsSortable(section);
+
+  // Lista atual ficou vazia com o foco nela (tirou o último favorito/recente, terminou o único
+  // "continuar"): o foco volta para a barra lateral em vez de sumir.
+  if (zone === 'content' && cells.length === 0) setZone('sidebar');
 
   const openSearch = () => {
     setSidebarId('search');
@@ -189,7 +196,10 @@ export function MediaBrowser<K extends MediaKind>({
               setTyping(true);
               return true;
             }
-            if (cells.length > 0 && focusedSection === section) setZone('content');
+            if (focusedSection !== section) {
+              setConfirmedSection(focusedSection);
+              setZone('content');
+            } else if (cells.length > 0) setZone('content');
             return true;
           case 'back':
             onFocusTabs();
@@ -230,10 +240,7 @@ export function MediaBrowser<K extends MediaKind>({
           return true;
         case 'red':
           // Só esconde da lista: progresso e "visto" continuam; volta se tocar de novo.
-          if (section === 'recent' && focusedCell) {
-            removeFromRecent(kind, focusedCell.item.id);
-            if (cells.length <= 1) setZone('sidebar');
-          }
+          if (section === 'recent' && focusedCell) removeFromRecent(kind, focusedCell.item.id);
           return true;
         case 'blue':
           openSearch();
@@ -255,7 +262,7 @@ export function MediaBrowser<K extends MediaKind>({
           <SideList
             items={sidebar}
             index={safeSidebarIndex}
-            focused={active && zone === 'sidebar'}
+            focused={active && zone === 'sidebar' && !retryShown}
             selectedId={section}
             height={SIDEBAR_HEIGHT}
             onPick={(i) => {
@@ -372,7 +379,14 @@ export function MediaBrowser<K extends MediaKind>({
           text={catalog.error ?? 'Verifique a internet e tente de novo.'}
           style={{ height: GRID_HEIGHT }}
         >
-          <TvButton label="Tentar de novo" primary focused={active && zone === 'sidebar'} />
+          <TvButton
+            label="Tentar de novo"
+            primary
+            focused={active && zone === 'sidebar'}
+            onClick={() => {
+              void catalog.refresh();
+            }}
+          />
         </StatusMessage>
       );
     }

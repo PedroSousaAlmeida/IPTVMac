@@ -61,29 +61,31 @@ export interface PlayerAdapter {
   on<E extends PlayerEvent>(event: E, listener: (payload: PlayerEventMap[E]) => void): () => void;
 }
 
-type AnyListener = (payload: unknown) => void;
+type Listeners = { [E in PlayerEvent]: Set<(payload: PlayerEventMap[E]) => void> };
 
-/** Emissor tipado: a assinatura genérica de `on`/`emit` garante o par evento → payload. */
+/** Emissor tipado: cada evento guarda ouvintes do próprio payload (sem cast). */
 export class Emitter {
-  private readonly listeners = new Map<PlayerEvent, Set<AnyListener>>();
+  private readonly listeners: Listeners = {
+    time: new Set(),
+    duration: new Set(),
+    buffering: new Set(),
+    ended: new Set(),
+    error: new Set(),
+    state: new Set(),
+    tracks: new Set(),
+    subtitle: new Set(),
+  };
 
   on<E extends PlayerEvent>(event: E, listener: (payload: PlayerEventMap[E]) => void): () => void {
-    let set = this.listeners.get(event);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(event, set);
-    }
-    const s = set;
-    const l = listener as AnyListener;
-    s.add(l);
+    const set: Set<(payload: PlayerEventMap[E]) => void> = this.listeners[event];
+    set.add(listener);
     return () => {
-      s.delete(l);
+      set.delete(listener);
     };
   }
 
   emit<E extends PlayerEvent>(event: E, payload: PlayerEventMap[E]): void {
-    const set = this.listeners.get(event);
-    if (!set) return;
+    const set: Set<(payload: PlayerEventMap[E]) => void> = this.listeners[event];
     for (const l of Array.from(set)) {
       try {
         l(payload);
@@ -94,7 +96,7 @@ export class Emitter {
   }
 
   clear(): void {
-    this.listeners.clear();
+    for (const set of Object.values(this.listeners)) set.clear();
   }
 }
 

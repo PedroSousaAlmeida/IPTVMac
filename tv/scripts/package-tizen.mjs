@@ -2,10 +2,11 @@
 // Uso: npm run package   (roda o build antes)
 // Variáveis: TIZEN_CLI (caminho do `tizen`), TIZEN_PROFILE (perfil de certificado; padrão IPTVMac).
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadEnv } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -25,12 +26,13 @@ cpSync(join(root, 'tizen', 'config.xml'), join(stage, 'config.xml'));
 cpSync(join(root, 'tizen', 'icon.png'), join(stage, 'icon.png'));
 console.log(`Pasta do pacote pronta: ${stage}`);
 
-// 2) Aviso: conta embutida pelo .env.local.
-const envLocal = join(root, '.env.local');
-if (existsSync(envLocal) && /^VITE_XTREAM_PASSWORD=\S+/m.test(readFileSync(envLocal, 'utf8'))) {
+// 2) Aviso: conta embutida. Mesma resolução do `vite build` (.env, .env.local, .env.production,
+//    .env.production.local e variáveis do ambiente), não só o .env.local. Nunca imprime o valor.
+const buildEnv = loadEnv('production', root, 'VITE_');
+if (buildEnv.VITE_XTREAM_PASSWORD?.trim()) {
   console.warn(
-    '\nATENÇÃO: .env.local tem VITE_XTREAM_PASSWORD. Este .wgt leva a conta embutida:\n' +
-      'use só na TV da família e NUNCA publique/anexe em release.\n',
+    '\nATENÇÃO: o build tem VITE_XTREAM_PASSWORD (arquivo .env* ou variável de ambiente).\n' +
+      'Este .wgt leva a conta embutida: use só na sua TV e NUNCA publique/anexe em release.\n',
   );
 }
 
@@ -70,7 +72,24 @@ Enquanto isso, a pasta ${stage} pode ser importada no Tizen Studio
   process.exit(1);
 }
 
-// 4) Empacota e assina.
+// 4) O perfil de certificado precisa existir: sem ele o `tizen package` só avisa
+//    ("Not found tizen signature file"), gera um .wgt SEM assinatura e sai com sucesso.
+try {
+  execFileSync(cli, ['security-profiles', 'list', '-n', profile], { stdio: 'ignore' });
+} catch {
+  console.error(`
+O perfil de certificado "${profile}" não existe no Tizen Studio, então o .wgt não foi gerado
+(sem assinatura Samsung com o DUID a TV recusa a instalação).
+
+Crie o certificado Samsung (autor + distribuidor) com a TV conectada (veja tv/README.md,
+"Certificado Samsung") e confira com: tizen security-profiles list
+Outro nome de perfil: TIZEN_PROFILE=<nome> npm run package
+`);
+  process.exit(1);
+}
+
+// 5) Empacota e assina.
+rmSync(join(root, 'IPTV.wgt'), { force: true });
 try {
   execFileSync(cli, ['package', '-t', 'wgt', '-s', profile, '--', stage], { stdio: 'inherit' });
 } catch {
@@ -85,6 +104,22 @@ if (!wgt) {
   console.error('O CLI terminou mas nenhum .wgt apareceu na pasta do pacote.');
   process.exit(1);
 }
+
+// 6) Confere a assinatura dentro do pacote (autor + distribuidor).
+let entries = null;
+try {
+  entries = execFileSync('unzip', ['-Z1', join(stage, wgt)], { encoding: 'utf8' }).split('\n');
+} catch {
+  console.warn('Aviso: `unzip` indisponível; não deu para conferir a assinatura do .wgt.');
+}
+if (entries && !(entries.includes('author-signature.xml') && entries.includes('signature1.xml'))) {
+  console.error(
+    `\nO .wgt saiu sem assinatura completa (author-signature.xml/signature1.xml). ` +
+      `Confira o perfil "${profile}" no Certificate Manager.`,
+  );
+  process.exit(1);
+}
+
 const out = join(root, 'IPTV.wgt');
 cpSync(join(stage, wgt), out);
 console.log(`\nPacote gerado: ${out}\nInstale na TV: veja "Instalar na TV" em tv/README.md.`);

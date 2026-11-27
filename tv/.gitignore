@@ -1,7 +1,25 @@
 node_modules/
 dist/
 coverage/
-.env.local
-.env.*.local
 *.wgt
 tizen/.buildResult/
+.tizen/
+
+# Contas: o Vite lê .env, .env.local, .env.production... Só o modelo vai para o git.
+.env
+.env.*
+!.env.example
+
+# Certificados Samsung/Tizen (autor + distribuidor) e perfis de assinatura: nunca no git.
+*.p12
+*.pfx
+*.cer
+*.crt
+*.pem
+*.key
+*.csr
+author*.xml
+distributor*.xml
+profiles.xml
+signature*.xml
+author-signature.xml

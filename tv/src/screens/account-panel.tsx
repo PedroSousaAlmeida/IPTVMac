@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { displayHost } from '../api';
 import { useCatalog, useSession } from '../data';
 import { useRemoteKeys } from '../ui/key-dispatcher';
@@ -25,12 +25,26 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
     { id: 'logout', label: 'Sair da conta' },
   ];
   const refreshing = movies.refreshing || series.refreshing || live.refreshing;
+  const { refreshAccount } = session;
+  const [accountRun, setAccountRun] = useState(0);
+
+  // Com credenciais salvas a sessão abre sem `account`: busca situação/validade/conexões ao abrir
+  // a aba (e de novo em "Atualizar catálogos"). Falha de rede só mantém o que já havia.
+  useEffect(() => {
+    if (!active) return undefined;
+    const controller = new AbortController();
+    refreshAccount(controller.signal).catch(() => undefined);
+    return () => {
+      controller.abort();
+    };
+  }, [active, refreshAccount, accountRun]);
 
   const run = (id: Action) => {
     if (id === 'refresh') {
       void movies.refresh();
       void series.refresh();
       void live.refresh();
+      setAccountRun((n) => n + 1);
     } else {
       onLogout();
     }

@@ -12,6 +12,7 @@ O build gera um bundle único para o Chromium 69 do Tizen 5.5 (`build.target: ch
 ```
 tv/
   index.html            página (1920x1080)
+  public/polyfills.js   globalThis/queueMicrotask para o Chromium 69 (arquivo, não inline: CSP)
   src/
     main.tsx, app.tsx   entrada e App
     api/                tipos, decoders tolerantes, cliente Xtream, URLs de stream, link M3U
@@ -68,7 +69,8 @@ serve) e que inclua o **DUID** da TV.
    `IPTVMac` → autor novo (senha sua) → login com conta Samsung → distribuidor com privilégio
    **Public** e o DUID da TV (pegue com a TV conectada).
 3. Os arquivos do certificado ficam em `~/SamsungCertificate/` e **nunca** entram no repositório
-   (o `.gitignore` já bloqueia `*.p12` em `tv/tizen/`).
+   (o `.gitignore` bloqueia `*.p12`, `*.cer`, `*.pem`, `author*.xml`, `distributor*.xml` e
+   `profiles.xml` em todo o `tv/`, e `.env*` exceto `.env.example`).
 
 ### 3. Empacotar
 
@@ -80,8 +82,14 @@ Saída: `tv/IPTV.wgt` (no `.gitignore`). Variáveis: `TIZEN_CLI` (caminho do `ti
 estiver em `~/tizen-studio/tools/ide/bin`) e `TIZEN_PROFILE` (padrão `IPTVMac`).
 Sem o Tizen Studio o script prepara a pasta e explica o que falta.
 
-> Se o `.env.local` tiver a senha, o `.wgt` sai com a conta embutida. Serve para a TV da família;
-> **nunca** publique esse arquivo.
+O script confere o perfil antes (`tizen security-profiles list -n <perfil>`) e, depois, se o
+`.wgt` tem `author-signature.xml` e `signature1.xml`. Sem essa conferência o `tizen package -s`
+com um perfil inexistente só avisa ("Not found tizen signature file"), gera um `.wgt` **sem
+assinatura** e sai com sucesso. Validado com o Tizen CLI 2.5.25 (Tizen Studio 6.1): a pasta do
+pacote é montada, o `config.xml` é aceito e o empacotamento para só na falta do perfil Samsung.
+
+> Se o build tiver `VITE_XTREAM_PASSWORD` (em qualquer `.env*` ou no ambiente), o `.wgt` sai com
+> a conta embutida e o script avisa. Serve só para uso pessoal; **nunca** publique esse arquivo.
 
 ## Modo Desenvolvedor da TV
 
@@ -125,6 +133,12 @@ funciona sozinho, sem o Mac. A TV precisa de nova instalação só para atualiza
   cache de 5 min, 60 s de espera depois de falha, títulos em base64 decodificados com tolerância.
 - **Player:** AVPlay na TV (mp4, mkv, ts, HLS com hardware). Ao vivo: `.ts`, com `.m3u8` como
   alternativa. Erros só com código fixo. AVPlay não desenha legenda: o app desenha o texto.
+- **CSP do pacote (`tizen/config.xml`):** rede aberta (`connect-src`, `img-src`, `media-src`
+  `*`) porque o servidor Xtream é qualquer um, muitas vezes HTTP; código só do pacote
+  (`script-src 'self' file:`, sem `'unsafe-inline'` nem eval; `file:` é para o
+  `$WEBAPIS/webapis.js`), `object-src 'self'` (o `<object>` do AVPlay) e sem
+  `allow-navigation`. Perfil `tv` (é o que os modelos `tv-samsung` do SDK usam; `tv-samsung` é o
+  nome da plataforma no Tizen Studio, não do perfil no `config.xml`).
 - **Bundle clássico (IIFE), não módulo ES:** o `.wgt` roda de `file://`, onde
   `<script type="module" crossorigin>` falha. Sem code splitting.
 - **`lib: ES2018` no tsconfig:** o TypeScript acusa APIs que o Chromium 69 não tem

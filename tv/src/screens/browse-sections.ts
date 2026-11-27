@@ -24,8 +24,8 @@ export interface SidebarInput {
 }
 
 /**
- * Monta a barra lateral. Listas pessoais vazias somem (o pai do usuário não precisa
- * passar por "Favoritos (0)"); categorias vazias também.
+ * Monta a barra lateral. Listas pessoais vazias somem (ninguém precisa passar por
+ * "Favoritos (0)" no controle remoto); categorias vazias também.
  */
 export function buildSidebar(input: SidebarInput): SidebarEntry[] {
   const entries: SidebarEntry[] = [

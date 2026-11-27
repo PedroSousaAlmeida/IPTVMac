@@ -1,3 +1,4 @@
+import { isRecord } from '../api/flex';
 import { baseUrl } from '../api/stream-url';
 import type { Credentials } from '../api/types';
 
@@ -17,8 +18,8 @@ function storage(): Storage | undefined {
 }
 
 export function isCredentials(value: unknown): value is Credentials {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
+  const v = value;
   return (
     typeof v.server === 'string' &&
     /^https?:\/\//i.test(v.server) &&
