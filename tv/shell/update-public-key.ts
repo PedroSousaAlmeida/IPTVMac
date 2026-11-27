@@ -6,4 +6,5 @@
  * `null` = atualização automática desligada: a casca roda só a versão de fábrica.
  * Trocar a chave exige instalar um .wgt novo (a casca antiga só confia na chave antiga).
  */
-export const UPDATE_PUBLIC_KEY: string | null = null;
+export const UPDATE_PUBLIC_KEY: string | null =
+  'BIv+dG82QHqyq8qxNZZAwM2uZlitsgN2nvkESkrCENLmFXOWO4lSBX1xyJzmJUyY+gfToG6VT/TEjn00UDXuYhQ=';
