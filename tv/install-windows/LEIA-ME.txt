@@ -1,0 +1,28 @@
+INSTALAR O APP IPTV NA TV SAMSUNG (Windows)
+===========================================
+
+Voce precisa de:
+- Um PC com Windows 10 ou 11.
+- PC e TV ligados na MESMA rede (mesmo Wi-Fi ou roteador).
+- Esta pasta inteira descompactada (instalar.bat + IPTV.wgt).
+
+Passo a passo:
+1. De dois cliques em "instalar.bat".
+   Se o Windows mostrar "O Windows protegeu o computador", clique em
+   "Mais informacoes" e depois em "Executar assim mesmo".
+2. O programa mostra o IP do PC. Na TV:
+   - Abra "Apps".
+   - Digite 1 2 3 4 5 no controle remoto.
+   - Ligue "Developer mode", coloque o IP do PC em "Host PC IP" e aperte OK.
+   - Desligue e ligue a TV.
+   Depois volte ao PC e aperte qualquer tecla.
+3. Na primeira vez ele baixa uma ferramenta oficial do Tizen (alguns segundos).
+4. Digite o IP da TV quando pedir (na TV: Configuracoes > Geral > Rede >
+   Status da rede > Configuracoes de IP).
+   Se o Windows perguntar sobre o Firewall, clique em "Permitir".
+5. Quando aparecer "install completed", o app "IPTV" esta em Apps na TV.
+
+Depois de instalado:
+- O app se atualiza sozinho pela internet. Nao precisa repetir isto.
+- Deixe o "Developer mode" ligado na TV: apps instalados assim dependem dele.
+- Na primeira abertura, cole o link M3U da sua lista (pode cadastrar varias).

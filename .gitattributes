@@ -1,0 +1,2 @@
+tv/install-windows/*.bat text eol=crlf
+tv/install-windows/*.txt text eol=crlf
