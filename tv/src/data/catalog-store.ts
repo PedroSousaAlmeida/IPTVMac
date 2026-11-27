@@ -83,6 +83,11 @@ const FETCHERS: {
   live: (c, s) => Promise.all([c.liveCategories(s), c.liveStreams(s)]),
 };
 
+/** Chave do cache em disco de um tipo de catálogo de uma conta. */
+export function catalogCacheKey(kind: MediaKind, account: string): string {
+  return `catalog:${kind}:${account}`;
+}
+
 const INITIAL = { status: 'loading', items: [], categories: [], refreshing: false } as const;
 
 /**
@@ -108,7 +113,7 @@ export class CatalogStore<K extends MediaKind> extends Observable<CatalogState<C
   }
 
   private cacheKey(account: string): string {
-    return `catalog:${this.kind}:${account}`;
+    return catalogCacheKey(this.kind, account);
   }
 
   /** Troca de conta (ou logout com null): zera o estado; carrega de novo no próximo `ensureLoaded`. */

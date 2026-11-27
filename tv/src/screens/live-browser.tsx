@@ -387,7 +387,7 @@ export function LiveBrowser({ active, onPlay, onFocusTabs }: LiveBrowserProps) {
     }
     return (
       <div className="tv-row" style={{ alignItems: 'flex-start' }}>
-        <div style={{ width: 880 }}>
+        <div style={{ width: 840 }}>
           <VirtualGrid
             itemCount={list.length}
             columns={1}
@@ -434,44 +434,25 @@ const ChannelRow = memo(function ChannelRow({
   const epg = useNowNext(channel, clock);
   const now = epg?.now;
   return (
-    <div
-      className="tv-row"
-      style={{
-        height: ROW_HEIGHT - 12,
-        padding: '0 20px',
-        borderRadius: 10,
-        background: focused ? 'var(--tungsten)' : 'var(--velvet-raised)',
-        color: focused ? 'var(--on-tungsten)' : 'var(--screen)',
-        transform: focused ? 'scale(1.02)' : undefined,
-        transition: 'transform 120ms ease-out',
-      }}
-    >
-      <div
-        style={{ width: 84, fontSize: 30, fontWeight: 700, textAlign: 'right', marginRight: 20 }}
-      >
-        {channel.number ?? ''}
-      </div>
-      <div
-        style={{
-          position: 'relative',
-          width: 120,
-          height: 68,
-          marginRight: 24,
-          borderRadius: 6,
-          overflow: 'hidden',
-          background: 'rgba(0,0,0,0.35)',
-          flex: '0 0 auto',
-        }}
-      >
+    <div className={`tv-channel${focused ? ' is-focused' : ''}`}>
+      <div className="tv-channel-number">{channel.number ?? ''}</div>
+      <div className="tv-channel-logo">
         <LazyImage src={channel.logoUrl} fallback="" className="tv-logo" />
       </div>
       <div className="tv-col tv-fill">
-        <div className="tv-ellipsis" style={{ fontSize: 30, fontWeight: 600 }}>
-          {favorite ? '♥ ' : ''}
+        <div className="tv-channel-name tv-ellipsis">
+          {favorite && <span className="tv-channel-fav">♥</span>}
           {channel.name}
         </div>
-        <div className="tv-ellipsis" style={{ fontSize: 22, opacity: 0.8 }}>
-          {now ? `${formatClock(now.start)} · ${now.title}` : ' '}
+        <div className="tv-channel-now tv-ellipsis">
+          {now ? (
+            <>
+              <span className="tv-channel-time">{formatClock(now.start)}</span>
+              {now.title}
+            </>
+          ) : (
+            ' '
+          )}
         </div>
       </div>
     </div>
@@ -482,34 +463,24 @@ const ChannelRow = memo(function ChannelRow({
 function ChannelPanel({ channel, clock }: { channel: LiveChannel; clock: number }) {
   const epg = useNowNext(channel, clock);
   return (
-    <div className="tv-col" style={{ width: 500, paddingLeft: 40, paddingRight: 72 }}>
-      <div
-        style={{
-          position: 'relative',
-          width: 240,
-          height: 136,
-          borderRadius: 10,
-          overflow: 'hidden',
-          background: 'var(--velvet-raised)',
-          marginBottom: 24,
-        }}
-      >
+    <div className="tv-guide">
+      <div className="tv-guide-logo">
         <LazyImage src={channel.logoUrl} fallback={channel.name} className="tv-logo" />
       </div>
-      <h3 className="tv-section" style={{ marginBottom: 24 }}>
-        {channel.number !== undefined ? `${channel.number} · ` : ''}
-        {channel.name}
-      </h3>
+      <div className="tv-guide-channel">
+        {channel.number !== undefined && <span className="tv-guide-number">{channel.number}</span>}
+        <span className="tv-clamp-2">{channel.name}</span>
+      </div>
       {epg?.now ? (
         <>
-          <div className="tv-eyebrow">Agora</div>
-          <div style={{ fontSize: 30, fontWeight: 600, margin: '8px 0' }} className="tv-clamp-2">
-            {epg.now.title}
+          <div className="tv-guide-label">
+            Agora
+            <span>
+              {formatClock(epg.now.start)} – {formatClock(epg.now.end)}
+            </span>
           </div>
-          <div className="tv-dim" style={{ fontSize: 22 }}>
-            {formatClock(epg.now.start)} – {formatClock(epg.now.end)}
-          </div>
-          <div className="tv-progress" style={{ position: 'relative', margin: '12px 0 20px' }}>
+          <div className="tv-guide-title tv-clamp-2">{epg.now.title}</div>
+          <div className="tv-progress tv-guide-progress">
             <div
               className="tv-progress-fill"
               style={{
@@ -518,7 +489,7 @@ function ChannelPanel({ channel, clock }: { channel: LiveChannel; clock: number 
             />
           </div>
           {epg.now.description && (
-            <p className="tv-dim" style={{ fontSize: 22, margin: '0 0 24px' }}>
+            <p className="tv-guide-text">
               <span className="tv-clamp-2" style={{ WebkitLineClamp: 4 }}>
                 {epg.now.description}
               </span>
@@ -531,14 +502,15 @@ function ChannelPanel({ channel, clock }: { channel: LiveChannel; clock: number 
         </div>
       )}
       {epg?.next && (
-        <>
-          <div className="tv-eyebrow" style={{ marginTop: 8 }}>
-            A seguir · {formatClock(epg.next.start)}
+        <div className="tv-guide-next">
+          <div className="tv-guide-label">
+            A seguir
+            <span>{formatClock(epg.next.start)}</span>
           </div>
-          <div style={{ fontSize: 26, marginTop: 8 }} className="tv-clamp-2">
+          <div className="tv-clamp-2" style={{ fontSize: 26 }}>
             {epg.next.title}
           </div>
-        </>
+        </div>
       )}
     </div>
   );

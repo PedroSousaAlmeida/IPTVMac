@@ -143,3 +143,17 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - Tizen 7 ou mais novo exigiria certificado Samsung com DUID.
 - Instalação pelo Windows: kit `tv/install-windows/` (`instalar.bat` + `IPTV.wgt`). O script baixa o `sdb.exe` oficial de download.tizen.org (não versionamos binário de terceiros), conecta na TV, envia o pacote para `/home/owner/share/tmp/sdk_tools/` e roda `0 vd_appinstall`.
 - Atualizações chegam pelo GitHub Pages (CORS liberado). Release do GitHub serve para distribuir o .wgt/kit, não para a atualização automática (o download de release não manda cabeçalho de CORS).
+
+### 2026-11-27: várias listas (contas Xtream) no app da TV
+- **Problema:** quem usa a TV tem listas de provedores diferentes; o app guardava uma conta só e "Sair da conta" obrigava a digitar tudo de novo.
+- **Decisão:** N listas no `localStorage` do app (`iptv.accounts.v1`: nome dado pelo usuário, servidor, usuário, senha, datas), com o mesmo limite conhecido da conta única (isolado por app, não cifrado). O id de cada lista é o mesmo `hash(servidor + usuário)` que já separava cache, histórico e favoritos no IndexedDB.
+- **Migração:** a conta única antiga (`iptv.credentials.v1`) vira a primeira lista, ativa; a chave antiga só sai depois que a nova foi gravada. Como o id é o mesmo hash, histórico e favoritos continuam. Adicionar uma lista com servidor + usuário já guardados atualiza a senha (e o nome, se veio) em vez de duplicar.
+- **Abertura:** direto na última lista usada; sem nenhuma, login. A conta do `tv/.env.local` (build pessoal) entra como primeira lista quando não há nenhuma.
+- **Tela "Minhas listas":** nome e host (nunca a senha nem o endereço completo); OK troca, verde adiciona (o mesmo login com link M3U, mais o campo opcional "Nome da lista"), amarelo renomeia, vermelho remove. Atalho pela aba Conta (botão e tecla vermelha) e pela tecla vermelha na barra de abas; o nome da lista ativa aparece no topo e na aba Conta. O vermelho não vale dentro do conteúdo porque lá já é "Remover dos recentes".
+- **Trocar:** sem rede; cancela as cargas da lista anterior (catálogos, guia, detalhes) e abre a nova com o cache dela. Renomear não recarrega nada.
+- **Remover:** pergunta antes e depois pergunta se apaga também o histórico (foco em "Manter"; Voltar também mantém). O cache de catálogos da lista sempre é apagado (é o que pesa); o histórico mantido volta ao adicionar a mesma lista de novo. Remover a ativa passa para a usada mais recentemente; a última leva ao login.
+
+### 2026-11-27: visual da TV estilo streaming (destaque + fileiras)
+- Início de Filmes/Séries com destaque grande (fundo do título mais recente) e fileiras horizontais por seção (Continuar assistindo, Favoritos, Recentes, uma por categoria), virtualizadas. A grade completa só no "Ver todos" de uma categoria.
+- Foco: capa cresce (transform) com brilho; o fundo do destaque troca com debounce, uma imagem por vez. Detalhes com fundo em tela cheia.
+- Navegação: ↑/↓ entre fileiras, ←/→ dentro, CH+/− pula de 3 em 3, Voltar sobe de nível (fileiras → destaque → abas); cada fileira lembra a última capa.

@@ -265,6 +265,19 @@ export class UserDataStore extends Observable<UserDataState> {
     }, this.saveDelayMs);
   }
 
+  /**
+   * Apaga do IndexedDB o histórico/favoritos de uma conta. Se for a carregada agora, descarta
+   * também o que ainda não foi gravado (senão a gravação agrupada recriaria a chave).
+   */
+  async deleteAccount(account: string): Promise<void> {
+    if (this.getSnapshot().accountKey === account) {
+      if (this.saveTimer) clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      this.pending = [];
+    }
+    await this.kv.del(this.storageKey(account)).catch(() => undefined);
+  }
+
   /** Grava já (ao sair do player, ao esconder o app). */
   async flush(): Promise<void> {
     if (!this.saveTimer) return;

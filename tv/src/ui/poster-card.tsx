@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { LazyImage } from './lazy-image';
-import { formatRating } from './format';
+import { formatCount, formatRating } from './format';
 
 interface PosterCardProps {
   title: string;
@@ -11,11 +11,14 @@ interface PosterCardProps {
   progress?: number | undefined;
   favorite?: boolean;
   watched?: boolean;
+  /** 'always': título sempre embaixo (grade). 'focus': só na capa em foco (fileiras). */
+  caption?: 'always' | 'focus';
 }
 
 /**
- * Capa 200x300 + título. Foco = escala + contorno tungstênio; sem sombra nem blur
- * (com dezenas de células, a TV não aguenta efeito por item).
+ * Capa 200x300. Foco = escala + anel tungstênio + "luz de projetor" (um gradiente radial
+ * que só existe na capa em foco). Nada de sombra/blur nas outras: a TV não aguenta efeito
+ * por item com dezenas de capas na tela.
  */
 export const PosterCard = memo(function PosterCard({
   title,
@@ -25,9 +28,12 @@ export const PosterCard = memo(function PosterCard({
   progress,
   favorite = false,
   watched = false,
+  caption = 'always',
 }: PosterCardProps) {
+  const showCaption = caption === 'always' || focused;
   return (
     <div className={`tv-poster${focused ? ' is-focused' : ''}`}>
+      {focused && <div className="tv-poster-glow" />}
       <div className="tv-poster-art">
         <LazyImage src={posterUrl} fallback={title} />
         {favorite && <span className="tv-badge is-left">♥</span>}
@@ -43,7 +49,30 @@ export const PosterCard = memo(function PosterCard({
           </div>
         )}
       </div>
-      <div className={`tv-poster-title ${focused ? 'tv-clamp-2' : 'tv-ellipsis'}`}>{title}</div>
+      {showCaption && (
+        <div className={`tv-poster-title ${focused ? 'tv-clamp-2' : 'tv-ellipsis'}`}>{title}</div>
+      )}
+    </div>
+  );
+});
+
+/** Último cartão de uma fileira: abre a lista inteira na grade. */
+export const SeeAllCard = memo(function SeeAllCard({
+  total,
+  focused,
+}: {
+  total: number;
+  focused: boolean;
+}) {
+  return (
+    <div className={`tv-poster${focused ? ' is-focused' : ''}`}>
+      {focused && <div className="tv-poster-glow" />}
+      <div className="tv-poster-art tv-see-all">
+        <span className="tv-see-all-label">Ver todos</span>
+        <span className="tv-see-all-count">
+          {formatCount(total)} {total === 1 ? 'título' : 'títulos'}
+        </span>
+      </div>
     </div>
   );
 });

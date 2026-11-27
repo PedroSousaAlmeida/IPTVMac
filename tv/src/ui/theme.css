@@ -2,6 +2,9 @@
  * "Sala de projeção" (mesma direção do app do Mac, Views/Theme.swift): veludo bordô quase preto,
  * luz de projetor (tungstênio) como único destaque, títulos em serifa.
  * Tela de 1920x1080 vista do sofá: texto grande, foco com escala + brilho + contorno.
+ * Duas linguagens de foco: controles de texto (abas, botões, listas) acendem em tungstênio
+ * sólido; cartões (capas, episódios, canais) crescem com anel tungstênio e "luz de projetor"
+ * (gradiente radial que só existe no cartão em foco).
  * Chromium 69 (Tizen 5.5): sem flex `gap`, `aspect-ratio`, `inset`, `:is`, `backdrop-filter`.
  * Desempenho: nada de sombra/blur por item; só `transform`/`opacity` animam.
  */
@@ -56,8 +59,7 @@
   color: var(--tungsten);
   font-size: 24px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
 .tv-display {
@@ -152,26 +154,74 @@
 
 /* Abas de topo --------------------------------------------------------------- */
 
+/* Flutua sobre o conteúdo (em Filmes/Séries, sobre o destaque). */
+.tv-topbar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 132px;
+  padding: 0 var(--gutter);
+  display: flex;
+  align-items: center;
+  z-index: 5;
+}
+
+.tv-topbar-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  font-size: 24px;
+  color: var(--dim);
+}
+
+.tv-topbar-list {
+  max-width: 420px;
+  margin-right: 32px;
+}
+
+.tv-topbar-clock {
+  font-size: 30px;
+  font-weight: 600;
+  color: var(--screen);
+}
+
 .tv-tabs {
   display: flex;
   align-items: center;
 }
 
 .tv-tab {
+  position: relative;
   font-family: var(--serif);
   font-size: 38px;
   font-weight: 600;
   padding: 10px 28px;
-  margin-right: 16px;
+  margin-right: 8px;
   border-radius: 999px;
   color: var(--dim);
   border: 3px solid transparent;
   transition: transform 120ms ease-out;
 }
 
+/* Aba escolhida: um filete de luz embaixo (o foco é a pílula sólida). */
 .tv-tab.is-selected {
   color: var(--screen);
-  border-color: rgba(242, 182, 90, 0.5);
+}
+
+.tv-tab.is-selected::after {
+  content: '';
+  position: absolute;
+  left: 28px;
+  right: 28px;
+  bottom: 2px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--tungsten);
+}
+
+.tv-tab.is-focused::after {
+  display: none;
 }
 
 .tv-tab.is-focused {
@@ -241,14 +291,62 @@
   border-color: var(--tungsten);
 }
 
+/* Luz de projetor atrás da capa em foco: só existe nela, entra com opacidade. */
+.tv-poster-glow {
+  position: absolute;
+  left: -48px;
+  top: -44px;
+  width: 296px;
+  height: 388px;
+  background: radial-gradient(closest-side, rgba(242, 182, 90, 0.42), rgba(242, 182, 90, 0));
+  animation: tv-fade-in 180ms ease-out;
+  pointer-events: none;
+}
+
+@keyframes tv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.tv-see-all {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: linear-gradient(160deg, var(--velvet-high), var(--velvet-raised));
+  border-color: rgba(242, 182, 90, 0.22);
+}
+
+.tv-see-all-label {
+  font-family: var(--serif);
+  font-size: 36px;
+  font-weight: 600;
+}
+
+.tv-see-all-count {
+  margin-top: 10px;
+  font-size: 22px;
+  color: var(--dim);
+}
+
 .tv-poster.is-focused .tv-poster-title {
   color: var(--screen);
 }
 
 .tv-poster-title {
-  margin-top: 12px;
+  margin-top: 14px;
   font-size: 22px;
   color: var(--dim);
+}
+
+.tv-poster.is-focused .tv-poster-title {
+  font-weight: 600;
+  animation: tv-fade-in 180ms ease-out;
 }
 
 .tv-img {
@@ -526,7 +624,7 @@
   padding: 6px;
 }
 
-/* Detalhes ---------------------------------------------------------------- */
+/* Fundo em tela cheia (Início e detalhes) ------------------------------------ */
 
 .tv-backdrop {
   position: absolute;
@@ -535,36 +633,189 @@
   width: 1920px;
   height: 1080px;
   overflow: hidden;
+  background: var(--velvet);
 }
 
-.tv-backdrop .tv-img {
+/* Uma imagem só; troca = esmaece, troca o src, acende (BACKDROP_FADE_MS em backdrop.tsx). */
+.tv-backdrop-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  object-fit: cover;
   opacity: 0;
+  transition: opacity 320ms ease-out;
 }
 
-.tv-backdrop .tv-img.is-loaded {
-  opacity: 0.45;
+.tv-backdrop-img.is-in {
+  opacity: 1;
 }
 
-.tv-backdrop .tv-img-fallback {
-  display: none;
-}
-
-/* Um gradiente só, sobre a imagem inteira (nada de blur ao vivo). */
+/* Gradientes fixos sobre a imagem inteira (nada de blur ao vivo). */
 .tv-backdrop-shade {
   position: absolute;
   left: 0;
   top: 0;
   width: 100%;
   height: 100%;
+}
+
+/* Início: luz vinda da direita; esquerda escura para o texto, base escura para as fileiras. */
+.tv-backdrop-shade.is-hero {
+  background:
+    linear-gradient(
+      90deg,
+      rgba(23, 13, 17, 0.96) 0%,
+      rgba(23, 13, 17, 0.8) 30%,
+      rgba(23, 13, 17, 0.25) 60%,
+      rgba(23, 13, 17, 0) 80%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(23, 13, 17, 0.6) 0%,
+      rgba(23, 13, 17, 0) 16%,
+      rgba(23, 13, 17, 0) 38%,
+      rgba(23, 13, 17, 0.88) 58%,
+      rgba(23, 13, 17, 1) 72%
+    );
+}
+
+/* Detalhes: conteúdo por cima, à esquerda e embaixo. */
+.tv-backdrop-shade.is-detail {
   background:
     linear-gradient(
       90deg,
       rgba(23, 13, 17, 0.97) 0%,
-      rgba(23, 13, 17, 0.85) 45%,
-      rgba(23, 13, 17, 0.35) 100%
+      rgba(23, 13, 17, 0.86) 36%,
+      rgba(23, 13, 17, 0.3) 70%,
+      rgba(23, 13, 17, 0.12) 100%
     ),
-    linear-gradient(180deg, rgba(23, 13, 17, 0) 50%, rgba(23, 13, 17, 1) 100%);
+    linear-gradient(180deg, rgba(23, 13, 17, 0) 45%, rgba(23, 13, 17, 0.95) 100%);
 }
+
+/* Início de Filmes/Séries --------------------------------------------------- */
+
+.tv-home,
+.tv-home-screen {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+}
+
+/* Informação do título em foco; ancorada embaixo (botões no mesmo lugar com título curto ou
+   longo). No destaque desce junto com as fileiras: só transform anima. */
+.tv-hero {
+  position: absolute;
+  left: 96px;
+  bottom: 500px;
+  width: 1120px;
+  transition: transform 260ms ease-out;
+}
+
+.tv-hero.is-hero {
+  transform: translate3d(0, 150px, 0);
+}
+
+.tv-hero-title {
+  font-family: var(--serif);
+  font-size: 80px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.01em;
+  margin: 0 0 18px;
+}
+
+.tv-hero-meta {
+  margin-bottom: 16px;
+}
+
+.tv-hero-plot {
+  max-width: 980px;
+  min-height: 126px;
+  margin: 0 0 26px;
+  font-size: 28px;
+  line-height: 1.5;
+  color: rgba(244, 236, 226, 0.86);
+}
+
+.tv-hero-slot {
+  height: 80px;
+  display: flex;
+  align-items: center;
+}
+
+.tv-shelves {
+  position: absolute;
+  left: 0;
+  width: 1920px;
+  height: 480px;
+  overflow: hidden;
+}
+
+.tv-shelves-track {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  transition: transform 240ms ease-out;
+  will-change: transform;
+}
+
+.tv-shelf-slot {
+  position: absolute;
+  left: 96px;
+  width: 1824px;
+  height: 440px;
+}
+
+.tv-shelf-head {
+  display: flex;
+  align-items: baseline;
+  height: 56px;
+}
+
+.tv-shelf-title {
+  max-width: 1200px;
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 32px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.tv-shelf.is-focused .tv-shelf-title {
+  color: var(--screen);
+}
+
+.tv-shelf-detail {
+  margin-left: 20px;
+  font-size: 22px;
+  color: var(--dim);
+}
+
+.tv-shelf-track {
+  position: absolute;
+  left: 0;
+  top: 66px;
+  height: 380px;
+  transition: transform 200ms ease-out;
+  will-change: transform;
+}
+
+.tv-shelf-cell {
+  position: absolute;
+  top: 0;
+}
+
+/* Grade do "Ver todos" / busca: abaixo das abas. */
+.tv-grid-screen {
+  padding-top: 132px;
+  height: 1080px;
+}
+
+/* Detalhes ---------------------------------------------------------------- */
 
 .tv-meta {
   display: flex;
@@ -727,4 +978,329 @@ html.tv-playing .tv-stage {
   font-size: 44px;
   line-height: 1.3;
   white-space: pre-line;
+}
+
+/* Tela de detalhes ---------------------------------------------------------- */
+
+.tv-detail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: var(--velvet);
+}
+
+/* Conteúdo por cima do fundo, ancorado embaixo à esquerda (como um letreiro). */
+.tv-detail-body {
+  position: absolute;
+  left: 120px;
+  bottom: 140px;
+  width: 1160px;
+}
+
+.tv-detail-title {
+  font-family: var(--serif);
+  font-size: 88px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.01em;
+  margin: 0 0 20px;
+}
+
+.tv-detail-plot {
+  max-width: 1000px;
+  min-height: 84px;
+  margin: 22px 0 40px;
+  font-size: 30px;
+  line-height: 1.5;
+  color: rgba(244, 236, 226, 0.88);
+}
+
+.tv-detail-credit {
+  max-width: 1100px;
+  margin: 0 0 10px;
+  font-size: 24px;
+  color: var(--dim);
+}
+
+.tv-detail-credit > span {
+  margin-left: 12px;
+  color: var(--screen);
+}
+
+.tv-detail-hints {
+  position: absolute;
+  left: 120px;
+  bottom: 52px;
+}
+
+/* Série: temporadas e episódios --------------------------------------------- */
+
+.tv-series-info {
+  position: absolute;
+  left: 120px;
+  top: 120px;
+  width: 680px;
+}
+
+.tv-series-plot {
+  margin: 22px 0 36px;
+  font-size: 26px;
+  line-height: 1.5;
+  color: rgba(244, 236, 226, 0.88);
+}
+
+.tv-series-episodes {
+  position: absolute;
+  left: 860px;
+  top: 104px;
+  width: 1000px;
+}
+
+.tv-seasons {
+  display: flex;
+  align-items: center;
+  height: 88px;
+  margin-bottom: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tv-season {
+  padding: 10px 26px;
+  margin-right: 12px;
+  border-radius: 999px;
+  border: 3px solid rgba(244, 236, 226, 0.18);
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--dim);
+  transition: transform 120ms ease-out;
+}
+
+.tv-season.is-selected {
+  color: var(--screen);
+  border-color: rgba(242, 182, 90, 0.6);
+}
+
+.tv-season.is-focused {
+  background: var(--tungsten);
+  border-color: var(--tungsten);
+  color: var(--on-tungsten);
+  transform: scale(1.06);
+}
+
+.tv-seasons-count {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: 22px;
+  color: var(--dim);
+}
+
+/* Cartão de episódio: anel tungstênio no foco (mesma linguagem das capas). */
+.tv-episode {
+  display: flex;
+  align-items: center;
+  height: 160px;
+  width: 960px;
+  padding: 0 24px 0 12px;
+  border-radius: 14px;
+  border: 3px solid transparent;
+  margin-left: 12px;
+  background: rgba(23, 13, 17, 0.72);
+  transition: transform 140ms ease-out;
+  transform-origin: 50% 50%;
+}
+
+.tv-episode.is-focused {
+  border-color: var(--tungsten);
+  background: rgba(58, 32, 41, 0.94);
+  transform: scale(1.02);
+}
+
+.tv-episode-thumb {
+  position: relative;
+  width: 240px;
+  height: 135px;
+  margin-right: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--velvet-high);
+  flex: 0 0 auto;
+}
+
+.tv-episode-title {
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.tv-episode-number {
+  margin-right: 14px;
+  font-family: var(--serif);
+  font-size: 34px;
+  color: var(--tungsten);
+}
+
+.tv-episode-status {
+  margin-top: 4px;
+  font-size: 22px;
+  color: var(--dim);
+}
+
+.tv-episode-status.is-watched {
+  color: var(--tungsten);
+}
+
+.tv-episode-plot {
+  margin-top: 6px;
+  font-size: 22px;
+  line-height: 1.35;
+  color: rgba(244, 236, 226, 0.7);
+}
+
+/* TV ao vivo: canais e guia --------------------------------------------------- */
+
+.tv-channel {
+  display: flex;
+  align-items: center;
+  height: 96px;
+  margin-left: 10px;
+  margin-right: 10px;
+  padding: 0 20px 0 8px;
+  border-radius: 12px;
+  border: 3px solid transparent;
+  background: var(--velvet-raised);
+  transition: transform 120ms ease-out;
+}
+
+.tv-channel.is-focused {
+  border-color: var(--tungsten);
+  background: var(--velvet-high);
+  transform: scale(1.02);
+}
+
+.tv-channel-number {
+  width: 84px;
+  margin-right: 20px;
+  text-align: right;
+  font-family: var(--serif);
+  font-size: 32px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.tv-channel.is-focused .tv-channel-number {
+  color: var(--tungsten);
+}
+
+.tv-channel-logo {
+  position: relative;
+  width: 120px;
+  height: 68px;
+  margin-right: 24px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.35);
+  flex: 0 0 auto;
+}
+
+.tv-channel-name {
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.tv-channel-fav {
+  margin-right: 10px;
+  color: var(--tungsten);
+}
+
+.tv-channel-now {
+  font-size: 22px;
+  color: var(--dim);
+}
+
+.tv-channel.is-focused .tv-channel-now {
+  color: rgba(244, 236, 226, 0.85);
+}
+
+.tv-channel-time {
+  margin-right: 12px;
+  color: var(--tungsten);
+}
+
+/* Guia do canal em foco: um cartão só (o conteúdo muda, o cartão fica). */
+.tv-guide {
+  width: 500px;
+  min-height: 700px;
+  margin-left: 32px;
+  padding: 36px 40px;
+  border-radius: 18px;
+  background: linear-gradient(170deg, var(--velvet-high) 0%, var(--velvet-raised) 55%);
+}
+
+.tv-guide-logo {
+  position: relative;
+  width: 240px;
+  height: 136px;
+  margin-bottom: 24px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.tv-guide-channel {
+  display: flex;
+  align-items: baseline;
+  margin-bottom: 32px;
+  font-family: var(--serif);
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.tv-guide-number {
+  margin-right: 16px;
+  color: var(--tungsten);
+}
+
+.tv-guide-label {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--tungsten);
+}
+
+.tv-guide-label > span {
+  margin-left: 14px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.tv-guide-title {
+  margin: 8px 0 14px;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.tv-progress.tv-guide-progress {
+  position: relative;
+  height: 6px;
+  margin-bottom: 20px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(244, 236, 226, 0.16);
+}
+
+.tv-guide-text {
+  margin: 0 0 24px;
+  font-size: 22px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.tv-guide-next {
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 2px solid rgba(244, 236, 226, 0.1);
 }

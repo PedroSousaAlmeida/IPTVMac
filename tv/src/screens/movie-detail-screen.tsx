@@ -12,7 +12,6 @@ import { Backdrop } from '../ui/backdrop';
 import { formatDuration, formatRating, formatRuntime } from '../ui/format';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
-import { LazyImage } from '../ui/lazy-image';
 import { TvButton } from '../ui/tv-button';
 import { useAsync } from './use-async';
 
@@ -115,103 +114,73 @@ export function MovieDetailScreen({ movie, active, onPlay, onClose }: MovieDetai
   const rating = details?.rating ?? movie.rating;
   const runtime = details?.durationSecs ? formatRuntime(details.durationSecs) : '';
 
+  // Enquanto os detalhes chegam, fundo vazio: assim a capa não entra e sai antes do backdrop.
+  const backdrop =
+    info.status === 'loading'
+      ? undefined
+      : (details?.backdropUrl ?? details?.coverUrl ?? movie.posterUrl);
+
   return (
-    <div
-      style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width: 1920,
-        height: 1080,
-        background: 'var(--velvet)',
-      }}
-    >
-      <Backdrop src={details?.backdropUrl ?? details?.coverUrl ?? movie.posterUrl} />
-      <div
-        className="tv-row"
-        style={{ position: 'relative', alignItems: 'flex-start', padding: '120px 96px 0' }}
-      >
-        <div
-          style={{
-            position: 'relative',
-            width: 360,
-            height: 540,
-            borderRadius: 12,
-            overflow: 'hidden',
-            background: 'var(--velvet-raised)',
-            flex: '0 0 auto',
-            marginRight: 72,
-          }}
-        >
-          <LazyImage src={movie.posterUrl ?? details?.coverUrl} fallback={movie.name} delayMs={0} />
-        </div>
-
-        <div className="tv-col tv-fill" style={{ maxWidth: 1300 }}>
-          <div className="tv-eyebrow">Filme</div>
-          <h1 className="tv-display tv-clamp-2" style={{ margin: '12px 0 20px' }}>
-            {movie.name}
-          </h1>
-          <div className="tv-meta">
-            {rating !== undefined && rating > 0 && (
-              <span className="tv-rating">★ {formatRating(rating)}</span>
-            )}
-            {details?.year !== undefined && <span>{details.year}</span>}
-            {runtime && <span>{runtime}</span>}
-            {details?.genre && (
-              <span className="tv-ellipsis" style={{ maxWidth: 700 }}>
-                {details.genre}
-              </span>
-            )}
-            {progress?.watched && <span className="tv-rating">✓ Visto</span>}
-          </div>
-
-          <div className="tv-row" style={{ margin: '44px 0 40px' }}>
-            {actions.map((action, index) => (
-              <TvButton
-                key={action.id}
-                label={action.label}
-                {...(action.icon ? { icon: action.icon } : {})}
-                primary={action.primary === true}
-                focused={active && index === safeFocus}
-                onClick={() => {
-                  setFocus(index);
-                  run(action.id);
-                }}
-              />
-            ))}
-          </div>
-
-          {info.status === 'loading' && <p className="tv-dim">Carregando detalhes…</p>}
-          {info.status === 'error' && <p className="tv-error-text">{info.message}</p>}
-          {details && (
-            <>
-              {details.plot ? (
-                <p style={{ fontSize: 30, lineHeight: 1.45, margin: '0 0 28px', maxWidth: 1200 }}>
-                  <span className="tv-clamp-2" style={{ WebkitLineClamp: 6 }}>
-                    {details.plot}
-                  </span>
-                </p>
-              ) : (
-                <p className="tv-dim">O servidor não tem sinopse para este filme.</p>
-              )}
-              {details.director && (
-                <p className="tv-dim tv-ellipsis" style={{ margin: '0 0 10px', fontSize: 26 }}>
-                  Direção: <span style={{ color: 'var(--screen)' }}>{details.director}</span>
-                </p>
-              )}
-              {details.cast && (
-                <p className="tv-dim" style={{ margin: 0, fontSize: 26 }}>
-                  <span className="tv-clamp-2">
-                    Elenco: <span style={{ color: 'var(--screen)' }}>{details.cast}</span>
-                  </span>
-                </p>
-              )}
-            </>
+    <div className="tv-detail">
+      <Backdrop src={backdrop} />
+      <div className="tv-detail-body">
+        <h1 className="tv-detail-title tv-clamp-2">{movie.name}</h1>
+        <div className="tv-meta">
+          {rating !== undefined && rating > 0 && (
+            <span className="tv-rating">★ {formatRating(rating)}</span>
           )}
+          {details?.year !== undefined && <span>{details.year}</span>}
+          {runtime && <span>{runtime}</span>}
+          {details?.genre && (
+            <span className="tv-ellipsis" style={{ maxWidth: 700 }}>
+              {details.genre}
+            </span>
+          )}
+          {progress?.watched && <span className="tv-rating">✓ Visto</span>}
         </div>
+
+        <div className="tv-detail-plot">
+          {info.status === 'loading' && <span className="tv-dim">Carregando detalhes…</span>}
+          {info.status === 'error' && <span className="tv-error-text">{info.message}</span>}
+          {details &&
+            (details.plot ? (
+              <span className="tv-clamp-2" style={{ WebkitLineClamp: 4 }}>
+                {details.plot}
+              </span>
+            ) : (
+              <span className="tv-dim">O servidor não tem sinopse para este filme.</span>
+            ))}
+        </div>
+
+        <div className="tv-row" style={{ marginBottom: 36 }}>
+          {actions.map((action, index) => (
+            <TvButton
+              key={action.id}
+              label={action.label}
+              {...(action.icon ? { icon: action.icon } : {})}
+              primary={action.primary === true}
+              focused={active && index === safeFocus}
+              onClick={() => {
+                setFocus(index);
+                run(action.id);
+              }}
+            />
+          ))}
+        </div>
+
+        {details?.director && (
+          <p className="tv-detail-credit tv-ellipsis">
+            Direção <span>{details.director}</span>
+          </p>
+        )}
+        {details?.cast && (
+          <p className="tv-detail-credit tv-ellipsis">
+            Elenco <span>{details.cast}</span>
+          </p>
+        )}
       </div>
 
-      <div style={{ position: 'absolute', left: 96, bottom: 48 }}>
+      <div className="tv-detail-hints">
         <KeyHints
           hints={[
             { key: 'arrows', label: 'Escolher' },

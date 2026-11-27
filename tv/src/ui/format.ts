@@ -41,3 +41,9 @@ export function formatRating(rating: number): string {
 function pad(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
+
+/** Contagem com separador de milhar: 21345 → "21.345" (sem Intl, igual em qualquer TV). */
+export function formatCount(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  return String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}

@@ -8,31 +8,39 @@ import { buildCredentials, fieldsFromLink, maskLink, type LoginFields } from './
 
 interface LoginScreenProps {
   initial?: Partial<LoginFields>;
-  onLogin: (creds: Credentials, signal: AbortSignal) => Promise<unknown>;
+  /** `first`: nenhuma lista guardada (Voltar sai do app). `add`: vindo de Minhas listas. */
+  mode?: 'first' | 'add';
+  onLogin: (creds: Credentials, signal: AbortSignal, name: string) => Promise<unknown>;
+  /** Voltar: sai do app (primeira lista) ou volta para Minhas listas. */
   onExit: () => void;
 }
 
-type FieldName = 'link' | 'username' | 'password';
-const ITEMS: readonly (FieldName | 'submit')[] = ['link', 'username', 'password', 'submit'];
+type FieldName = 'link' | 'username' | 'password' | 'name';
+const FIELDS: readonly FieldName[] = ['link', 'username', 'password', 'name'];
+const ITEMS: readonly (FieldName | 'submit')[] = [...FIELDS, 'submit'];
 
 const LABELS: Record<FieldName, string> = {
   link: 'Link M3U ou servidor',
   username: 'Usuário',
   password: 'Senha',
+  name: 'Nome da lista (opcional)',
 };
 
 const PLACEHOLDERS: Record<FieldName, string> = {
   link: 'http://servidor.com:8080/get.php?username=…',
   username: 'Usuário do provedor',
   password: 'Senha do provedor',
+  name: 'Ex.: Casa, Provedor 2 (vazio: nome do servidor)',
 };
 
 /** Login pelo controle: cada campo abre o teclado na tela; o link M3U preenche o resto. */
-export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
+export function LoginScreen({ initial, mode = 'first', onLogin, onExit }: LoginScreenProps) {
+  const adding = mode === 'add';
   const [fields, setFields] = useState<LoginFields>({
     link: initial?.link ?? '',
     username: initial?.username ?? '',
     password: initial?.password ?? '',
+    name: initial?.name ?? '',
   });
   const [focus, setFocus] = useState(0);
   const [editing, setEditing] = useState<FieldName | null>(null);
@@ -58,9 +66,9 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
     abortRef.current = controller;
     setBusy(true);
     setError(null);
-    onLogin(result.creds, controller.signal).then(
+    onLogin(result.creds, controller.signal, fields.name).then(
       () => {
-        // A sessão muda e o App troca de tela; nada a fazer aqui.
+        // A sessão muda e quem abriu esta tela troca de tela; nada a fazer aqui.
       },
       (err: unknown) => {
         if (controller.signal.aborted || isAborted(err)) return;
@@ -127,11 +135,11 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
         </p>
       </div>
 
-      <div className="tv-col tv-fill" style={{ padding: '140px 120px 64px' }}>
-        <h2 className="tv-title" style={{ marginBottom: 40 }}>
-          Entrar
+      <div className="tv-col tv-fill" style={{ padding: '80px 120px 56px' }}>
+        <h2 className="tv-title" style={{ marginBottom: 28 }}>
+          {adding ? 'Adicionar lista' : 'Entrar'}
         </h2>
-        {(['link', 'username', 'password'] as const).map((name, index) => {
+        {FIELDS.map((name, index) => {
           const focused = focus === index && !busy;
           const value = fields[name];
           const shown =
@@ -143,7 +151,7 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
           return (
             <div
               key={name}
-              style={{ marginBottom: 28 }}
+              style={{ marginBottom: 20 }}
               onClick={() => {
                 setFocus(index);
                 setEditing(name);
@@ -155,8 +163,8 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
               <div
                 className="tv-ellipsis"
                 style={{
-                  height: 84,
-                  lineHeight: '78px',
+                  height: 76,
+                  lineHeight: '70px',
                   padding: '0 28px',
                   borderRadius: 10,
                   fontSize: 30,
@@ -180,7 +188,7 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
 
         <div className="tv-row" style={{ marginTop: 16 }}>
           <TvButton
-            label={busy ? 'Entrando…' : 'Entrar'}
+            label={busy ? (adding ? 'Conferindo…' : 'Entrando…') : adding ? 'Adicionar' : 'Entrar'}
             primary
             focused={focus === ITEMS.length - 1 && !busy}
             onClick={submit}
@@ -188,7 +196,7 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
           {busy && <div className="tv-spinner" style={{ width: 48, height: 48 }} />}
         </div>
 
-        <div style={{ minHeight: 80, marginTop: 28 }}>
+        <div style={{ minHeight: 72, marginTop: 20 }}>
           {error && (
             <p className="tv-error-text" style={{ fontSize: 28, margin: 0 }} role="alert">
               {error}
@@ -201,8 +209,8 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
             hints={[
               { key: 'updown', label: 'Escolher campo' },
               { key: 'ok', label: 'Editar' },
-              { key: 'green', label: 'Entrar' },
-              { key: 'back', label: busy ? 'Cancelar' : 'Sair' },
+              { key: 'green', label: adding ? 'Adicionar' : 'Entrar' },
+              { key: 'back', label: busy ? 'Cancelar' : adding ? 'Voltar' : 'Sair' },
             ]}
           />
         </div>
@@ -222,8 +230,8 @@ export function LoginScreen({ initial, onLogin, onExit }: LoginScreenProps) {
             if (editing === 'link') {
               const filled = fieldsFromLink(fields);
               setFields(filled);
-              // Link M3U completo: vai direto para "Entrar".
-              setFocus(filled.username && filled.password ? ITEMS.length - 1 : 1);
+              // Link M3U completo: vai direto para o nome (opcional), um passo antes de "Entrar".
+              setFocus(filled.username && filled.password ? FIELDS.indexOf('name') : 1);
             } else {
               // Depois de editar, o foco desce sozinho para o próximo campo.
               setFocus((f) => Math.min(ITEMS.length - 1, f + 1));

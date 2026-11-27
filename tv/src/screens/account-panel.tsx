@@ -8,13 +8,17 @@ import { TvButton } from '../ui/tv-button';
 interface AccountPanelProps {
   active: boolean;
   onFocusTabs: () => void;
-  onLogout: () => void;
+  /** Abre Minhas listas (trocar, adicionar, renomear, remover). */
+  onOpenLists: () => void;
 }
 
-type Action = 'refresh' | 'logout';
+type Action = 'refresh' | 'lists';
 
-/** Aba Conta: servidor, validade, conexões, atualizar catálogos e sair da conta. Nunca mostra a senha. */
-export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProps) {
+/**
+ * Aba Conta: lista em uso, servidor, validade, conexões, atualizar catálogos e trocar de lista
+ * (botão ou tecla vermelha). Nunca mostra a senha.
+ */
+export function AccountPanel({ active, onFocusTabs, onOpenLists }: AccountPanelProps) {
   const session = useSession();
   const movies = useCatalog('movie');
   const series = useCatalog('series');
@@ -22,7 +26,7 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
   const [focus, setFocus] = useState(0);
   const actions: { id: Action; label: string }[] = [
     { id: 'refresh', label: 'Atualizar catálogos' },
-    { id: 'logout', label: 'Sair da conta' },
+    { id: 'lists', label: session.accounts.length > 1 ? 'Trocar de lista' : 'Minhas listas' },
   ];
   const refreshing = movies.refreshing || series.refreshing || live.refreshing;
   const { refreshAccount } = session;
@@ -46,7 +50,7 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
       void live.refresh();
       setAccountRun((n) => n + 1);
     } else {
-      onLogout();
+      onOpenLists();
     }
   };
 
@@ -62,6 +66,9 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
       case 'back':
         onFocusTabs();
         return true;
+      case 'red':
+        onOpenLists();
+        return true;
       case 'ok': {
         const action = actions[focus];
         if (action) run(action.id);
@@ -74,6 +81,7 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
 
   const account = session.account;
   const rows: [string, string][] = [
+    ['Lista', session.activeList?.name ?? '—'],
     ['Servidor', session.creds ? displayHost(session.creds.server) : '—'],
     ['Usuário', session.creds?.username ?? '—'],
     ['Situação', account?.status === 'Active' ? 'Ativa' : (account?.status ?? '—')],
@@ -104,7 +112,7 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
           <div
             key={label}
             className="tv-row"
-            style={{ height: 64, borderBottom: '1px solid rgba(244,236,226,0.08)' }}
+            style={{ height: 58, borderBottom: '1px solid rgba(244,236,226,0.08)' }}
           >
             <span className="tv-dim" style={{ width: 300 }}>
               {label}
@@ -128,13 +136,15 @@ export function AccountPanel({ active, onFocusTabs, onLogout }: AccountPanelProp
         ))}
       </div>
       <p className="tv-dim" style={{ fontSize: 24, marginTop: 32, maxWidth: 1200 }}>
-        Histórico, favoritos e “continuar assistindo” ficam guardados nesta TV, separados por conta.
+        Histórico, favoritos e “continuar assistindo” ficam guardados nesta TV, separados por lista.
+        {session.accounts.length > 1 && ` ${session.accounts.length} listas guardadas.`}
       </p>
       <div style={{ marginTop: 'auto', height: 72 }}>
         <KeyHints
           hints={[
             { key: 'arrows', label: 'Escolher' },
             { key: 'ok', label: 'Confirmar' },
+            { key: 'red', label: 'Trocar lista' },
             { key: 'back', label: 'Abas' },
           ]}
         />

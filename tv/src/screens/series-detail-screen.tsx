@@ -10,7 +10,7 @@ import {
   useProgress,
 } from '../data';
 import { Backdrop } from '../ui/backdrop';
-import { formatDuration, formatRating, fraction } from '../ui/format';
+import { formatDuration, formatRating, formatRuntime, fraction } from '../ui/format';
 import { moveInList } from '../ui/grid-nav';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
@@ -32,10 +32,13 @@ interface SeriesDetailScreenProps {
 type Zone = 'actions' | 'seasons' | 'episodes';
 type ActionId = 'primary' | 'restart' | 'favorite' | 'retry';
 
-const EPISODE_ROW = 156;
+const EPISODE_ROW = 176;
 const LIST_HEIGHT = 780;
 
-/** Série: informações à esquerda; temporadas e episódios (lista virtual) à direita. */
+/**
+ * Série: fundo em tela cheia; informações e ações à esquerda; temporadas (pílulas) e episódios
+ * (cartões com miniatura, lista virtual) à direita.
+ */
 export function SeriesDetailScreen({ series, active, onPlay, onClose }: SeriesDetailScreenProps) {
   const [attempt, setAttempt] = useState(0);
   const info = useAsync(() => getSeriesInfo(series.id), `series:${series.id}`, attempt);
@@ -190,155 +193,142 @@ export function SeriesDetailScreen({ series, active, onPlay, onClose }: SeriesDe
   const rating = details?.rating ?? series.rating;
   const plot = details?.plot ?? series.plot;
 
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width: 1920,
-        height: 1080,
-        background: 'var(--velvet)',
-      }}
-    >
-      <Backdrop src={details?.backdropUrl ?? series.backdropUrl ?? series.posterUrl} />
-      <div
-        className="tv-row"
-        style={{ position: 'relative', alignItems: 'flex-start', padding: '96px 72px 0' }}
-      >
-        <div className="tv-col" style={{ width: 640, marginRight: 64, flex: '0 0 auto' }}>
-          <div className="tv-row" style={{ alignItems: 'flex-end', marginBottom: 28 }}>
-            <div
-              style={{
-                position: 'relative',
-                width: 200,
-                height: 300,
-                borderRadius: 10,
-                overflow: 'hidden',
-                background: 'var(--velvet-raised)',
-                marginRight: 32,
-                flex: '0 0 auto',
-              }}
-            >
-              <LazyImage
-                src={series.posterUrl ?? details?.coverUrl}
-                fallback={series.name}
-                delayMs={0}
-              />
-            </div>
-            <div className="tv-col tv-fill">
-              <div className="tv-eyebrow">Série</div>
-              <div className="tv-meta" style={{ marginTop: 12 }}>
-                {rating !== undefined && rating > 0 && (
-                  <span className="tv-rating">★ {formatRating(rating)}</span>
-                )}
-                {(details?.year ?? series.year) !== undefined && (
-                  <span>{details?.year ?? series.year}</span>
-                )}
-                {seasons.length > 0 && (
-                  <span>
-                    {seasons.length} {seasons.length === 1 ? 'temporada' : 'temporadas'}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-          <h1 className="tv-display tv-clamp-2" style={{ fontSize: 56, marginBottom: 20 }}>
-            {series.name}
-          </h1>
-          {plot && (
-            <p style={{ fontSize: 26, lineHeight: 1.45, margin: '0 0 28px' }}>
-              <span className="tv-clamp-2" style={{ WebkitLineClamp: 4 }}>
-                {plot}
-              </span>
-            </p>
-          )}
-          <div className="tv-col" style={{ alignItems: 'flex-start' }}>
-            {actions.map((action, index) => (
-              <div key={action.id} style={{ marginBottom: 20 }}>
-                <TvButton
-                  label={action.label}
-                  {...(action.icon ? { icon: action.icon } : {})}
-                  primary={action.primary === true}
-                  focused={active && zone === 'actions' && index === safeAction}
-                  onClick={() => {
-                    setActionIndex(index);
-                    runAction(action.id);
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
+  const year = details?.year ?? series.year;
+  // Fundo do catálogo na hora; sem ele, espera os detalhes (a capa não pisca antes do backdrop).
+  const backdrop =
+    series.backdropUrl ??
+    (info.status === 'loading' ? undefined : (details?.backdropUrl ?? series.posterUrl));
+  const focusedEpisode = seasonEpisodes[safeEpisode];
 
-        <div className="tv-col tv-fill">
-          {info.status === 'loading' && <StatusMessage loading title="Carregando episódios…" />}
-          {info.status === 'error' && (
-            <StatusMessage
-              error
-              title="Não foi possível carregar os episódios"
-              text={info.message}
-            />
+  return (
+    <div className="tv-detail">
+      <Backdrop src={backdrop} />
+      <div className="tv-series-info">
+        <h1 className="tv-detail-title tv-clamp-2" style={{ fontSize: 72 }}>
+          {series.name}
+        </h1>
+        <div className="tv-meta">
+          {rating !== undefined && rating > 0 && (
+            <span className="tv-rating">★ {formatRating(rating)}</span>
           )}
-          {info.status === 'ready' && episodes.length === 0 && (
-            <StatusMessage
-              title="Sem episódios"
-              text="O servidor não tem episódios para esta série."
-            />
+          {year !== undefined && <span>{year}</span>}
+          {seasons.length > 0 && (
+            <span>
+              {seasons.length} {seasons.length === 1 ? 'temporada' : 'temporadas'}
+            </span>
           )}
-          {episodes.length > 0 && (
-            <>
-              <div className="tv-tabs" style={{ height: 88, overflow: 'hidden', marginBottom: 12 }}>
-                {seasonWindow(seasons.length, seasonIndex).map((i) => {
-                  const season = seasons[i];
-                  if (!season) return null;
-                  const classes = ['tv-tab'];
-                  if (i === seasonIndex) classes.push('is-selected');
-                  if (active && zone === 'seasons' && i === seasonIndex) classes.push('is-focused');
-                  return (
-                    <div
-                      key={season.number}
-                      className={classes.join(' ')}
-                      style={{ fontSize: 30 }}
-                      onClick={() => {
-                        pickSeason(i);
-                      }}
-                    >
-                      {season.name}
-                    </div>
-                  );
-                })}
-              </div>
-              <VirtualGrid
-                itemCount={seasonEpisodes.length}
-                columns={1}
-                rowHeight={EPISODE_ROW}
-                height={LIST_HEIGHT}
-                anchorRow={2}
-                paddingTop={6}
-                focusIndex={safeEpisode}
-                itemKey={(i) => seasonEpisodes[i]?.id ?? i}
-                renderItem={(i) => {
-                  const episode = seasonEpisodes[i];
-                  if (!episode) return null;
-                  return (
-                    <EpisodeRow
-                      episode={episode}
-                      focused={active && zone === 'episodes' && i === safeEpisode}
-                    />
-                  );
+          {details?.genre && (
+            <span className="tv-ellipsis" style={{ maxWidth: 360 }}>
+              {details.genre}
+            </span>
+          )}
+        </div>
+        {plot && (
+          <p className="tv-series-plot">
+            <span className="tv-clamp-2" style={{ WebkitLineClamp: 5 }}>
+              {plot}
+            </span>
+          </p>
+        )}
+        <div className="tv-col" style={{ alignItems: 'flex-start' }}>
+          {actions.map((action, index) => (
+            <div key={action.id} style={{ marginBottom: 20 }}>
+              <TvButton
+                label={action.label}
+                {...(action.icon ? { icon: action.icon } : {})}
+                primary={action.primary === true}
+                focused={active && zone === 'actions' && index === safeAction}
+                onClick={() => {
+                  setActionIndex(index);
+                  runAction(action.id);
                 }}
               />
-            </>
-          )}
+            </div>
+          ))}
         </div>
       </div>
 
-      <div style={{ position: 'absolute', left: 72, bottom: 36 }}>
+      <div className="tv-series-episodes">
+        {info.status === 'loading' && (
+          <StatusMessage loading title="Carregando episódios…" style={{ height: 760 }} />
+        )}
+        {info.status === 'error' && (
+          <StatusMessage
+            error
+            title="Não foi possível carregar os episódios"
+            text={info.message}
+            style={{ height: 760 }}
+          />
+        )}
+        {info.status === 'ready' && episodes.length === 0 && (
+          <StatusMessage
+            title="Sem episódios"
+            text="O servidor não tem episódios para esta série."
+            style={{ height: 760 }}
+          />
+        )}
+        {episodes.length > 0 && (
+          <>
+            <div className="tv-seasons">
+              {seasonWindow(seasons.length, seasonIndex).map((i) => {
+                const season = seasons[i];
+                if (!season) return null;
+                const classes = ['tv-season'];
+                if (i === seasonIndex) classes.push('is-selected');
+                if (active && zone === 'seasons' && i === seasonIndex) classes.push('is-focused');
+                return (
+                  <div
+                    key={season.number}
+                    className={classes.join(' ')}
+                    onClick={() => {
+                      pickSeason(i);
+                    }}
+                  >
+                    {season.name}
+                  </div>
+                );
+              })}
+              <span className="tv-seasons-count">
+                {seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episódio' : 'episódios'}
+              </span>
+            </div>
+            <VirtualGrid
+              itemCount={seasonEpisodes.length}
+              columns={1}
+              rowHeight={EPISODE_ROW}
+              height={LIST_HEIGHT}
+              anchorRow={1}
+              paddingTop={10}
+              paddingLeft={12}
+              focusIndex={safeEpisode}
+              itemKey={(i) => seasonEpisodes[i]?.id ?? i}
+              renderItem={(i) => {
+                const episode = seasonEpisodes[i];
+                if (!episode) return null;
+                return (
+                  <EpisodeRow
+                    episode={episode}
+                    focused={active && zone === 'episodes' && i === safeEpisode}
+                  />
+                );
+              }}
+            />
+          </>
+        )}
+      </div>
+
+      <div className="tv-detail-hints">
         <KeyHints
           hints={[
             { key: 'arrows', label: 'Escolher' },
-            { key: 'ok', label: zone === 'episodes' ? 'Assistir episódio' : 'Confirmar' },
+            {
+              key: 'ok',
+              label:
+                zone === 'episodes' && focusedEpisode
+                  ? `Assistir ${episodeCode(focusedEpisode)}`
+                  : 'Confirmar',
+            },
+            ...(zone === 'episodes' ? [{ key: 'channel' as const, label: 'Página' }] : []),
             { key: 'yellow', label: 'Favoritar' },
             { key: 'back', label: 'Voltar' },
           ]}
@@ -367,32 +357,17 @@ const EpisodeRow = memo(function EpisodeRow({
   const progress = useProgress('episode', episode.id);
   const resume = resumePosition(progress);
   const part = progress && !progress.watched ? fraction(progress.position, progress.duration) : 0;
+  const status = progress?.watched
+    ? '✓ Visto'
+    : resume > 0
+      ? `Parou em ${formatDuration(resume)}`
+      : episode.durationSecs
+        ? formatRuntime(episode.durationSecs)
+        : '';
   return (
-    <div
-      className="tv-row"
-      style={{
-        height: EPISODE_ROW - 16,
-        padding: '0 20px',
-        borderRadius: 10,
-        background: focused ? 'var(--tungsten)' : 'rgba(38, 22, 29, 0.85)',
-        color: focused ? 'var(--on-tungsten)' : 'var(--screen)',
-        transform: focused ? 'scale(1.02)' : undefined,
-        transition: 'transform 120ms ease-out',
-      }}
-    >
-      <div
-        style={{
-          position: 'relative',
-          width: 192,
-          height: 108,
-          borderRadius: 6,
-          overflow: 'hidden',
-          background: 'var(--velvet-high)',
-          marginRight: 24,
-          flex: '0 0 auto',
-        }}
-      >
-        <LazyImage src={episode.thumbUrl} fallback={`E${episode.episode}`} />
+    <div className={`tv-episode${focused ? ' is-focused' : ''}`}>
+      <div className="tv-episode-thumb">
+        <LazyImage src={episode.thumbUrl} fallback={String(episode.episode)} />
         {part > 0 && (
           <div className="tv-progress">
             <div className="tv-progress-fill" style={{ width: `${Math.round(part * 100)}%` }} />
@@ -400,21 +375,18 @@ const EpisodeRow = memo(function EpisodeRow({
         )}
       </div>
       <div className="tv-col tv-fill">
-        <div className="tv-ellipsis" style={{ fontSize: 28, fontWeight: 600 }}>
-          <span className="tv-serif">{episode.episode}.</span> {episode.title}
+        <div className="tv-episode-title tv-ellipsis">
+          <span className="tv-episode-number">{episode.episode}</span>
+          {episode.title}
         </div>
-        <div className="tv-ellipsis" style={{ fontSize: 22, opacity: 0.8, marginTop: 4 }}>
-          {progress?.watched
-            ? '✓ Visto'
-            : resume > 0
-              ? `Parou em ${formatDuration(resume)}`
-              : episode.durationSecs
-                ? formatDuration(episode.durationSecs)
-                : ''}
-        </div>
+        {status && (
+          <div className={`tv-episode-status${progress?.watched ? ' is-watched' : ''}`}>
+            {status}
+          </div>
+        )}
         {episode.plot && (
-          <div className="tv-ellipsis" style={{ fontSize: 22, opacity: 0.7, marginTop: 4 }}>
-            {episode.plot}
+          <div className="tv-episode-plot">
+            <span className="tv-clamp-2">{episode.plot}</span>
           </div>
         )}
       </div>

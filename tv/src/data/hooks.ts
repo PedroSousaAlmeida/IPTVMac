@@ -2,6 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { AccountInfo, Credentials, MediaKind, Movie, Series } from '../api/types';
 import { appData } from './app-data';
 import type { CatalogItemOf, CatalogState } from './catalog-store';
+import type { AccountSummary } from './session-store';
 import {
   progressKey,
   selectContinueWatching,
@@ -17,24 +18,36 @@ export interface UseSession {
   creds: Credentials | null;
   account: AccountInfo | null;
   accountKey: string | null;
-  login: (creds: Credentials, signal?: AbortSignal) => Promise<AccountInfo>;
-  logout: () => void;
+  /** Listas guardadas (sem senha), usada mais recentemente primeiro. */
+  accounts: readonly AccountSummary[];
+  /** Lista ativa, para mostrar o nome/host na tela. */
+  activeList: AccountSummary | null;
+  /** Valida e guarda como lista (nova ou atualizada) e a deixa ativa. */
+  login: (creds: Credentials, signal?: AbortSignal, name?: string) => Promise<AccountInfo>;
+  switchAccount: (id: string) => void;
+  renameAccount: (id: string, name: string) => void;
+  /** Remove a lista; `deleteHistory` apaga também histórico e favoritos dela. */
+  removeAccount: (id: string, options: { deleteHistory: boolean }) => Promise<void>;
   refreshAccount: (signal?: AbortSignal) => Promise<AccountInfo | null>;
 }
 
 export function useSession(): UseSession {
-  const { session } = appData();
+  const { session, removeAccount } = appData();
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   return useMemo(
     () => ({
       creds: state.creds,
       account: state.account,
       accountKey: state.accountKey,
+      accounts: state.accounts,
+      activeList: state.activeList,
       login: session.login,
-      logout: session.logout,
+      switchAccount: session.switchAccount,
+      renameAccount: session.renameAccount,
+      removeAccount,
       refreshAccount: session.refreshAccount,
     }),
-    [state, session],
+    [state, session, removeAccount],
   );
 }
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatClock, formatDuration, formatRating, formatRuntime, fraction } from './format';
+import {
+  formatClock,
+  formatCount,
+  formatDuration,
+  formatRating,
+  formatRuntime,
+  fraction,
+} from './format';
 
 describe('format', () => {
   it('formatDuration', () => {
@@ -32,5 +39,13 @@ describe('format', () => {
 
   it('formatRating', () => {
     expect(formatRating(7.46)).toBe('7,5');
+  });
+
+  it('formatCount', () => {
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(999)).toBe('999');
+    expect(formatCount(21345)).toBe('21.345');
+    expect(formatCount(1234567)).toBe('1.234.567');
+    expect(formatCount(Number.NaN)).toBe('0');
   });
 });

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { LiveChannel, Movie, Series } from '../api';
+import { useSession } from '../data';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { HOME_TABS, TopTabs, type HomeTab } from '../ui/top-tabs';
 import { AccountPanel } from './account-panel';
@@ -11,23 +12,32 @@ interface HomeScreenProps {
   active: boolean;
   onOpenMovie: (movie: Movie) => void;
   onOpenSeries: (series: Series) => void;
+  /** Assistir direto do destaque (startAt em segundos; 0 = do começo). */
+  onPlayMovie: (movie: Movie, startAt: number) => void;
   onPlayLive: (channels: readonly LiveChannel[], index: number) => void;
-  onLogout: () => void;
+  /** Minhas listas (trocar de conta/lista). */
+  onOpenLists: () => void;
   onExit: () => void;
 }
 
+/** Altura da barra de abas; telas sem destaque (TV ao vivo, Conta) começam abaixo dela. */
+const TABS_HEIGHT = 132;
+
 /**
- * Início: abas Filmes | Séries | TV ao vivo | Conta. Cada aba é montada na primeira visita e
- * fica montada (escondida) depois, para voltar exatamente onde estava; só a visível tem o controle.
+ * Início: abas Filmes | Séries | TV ao vivo | Conta por cima do conteúdo (em Filmes/Séries elas
+ * flutuam sobre o destaque). Cada aba é montada na primeira visita e fica montada (escondida)
+ * depois, para voltar exatamente onde estava; só a visível tem o controle.
  */
 export function HomeScreen({
   active,
   onOpenMovie,
   onOpenSeries,
+  onPlayMovie,
   onPlayLive,
-  onLogout,
+  onOpenLists,
   onExit,
 }: HomeScreenProps) {
+  const { activeList } = useSession();
   const [tab, setTab] = useState<HomeTab>('movie');
   const [visited, setVisited] = useState<ReadonlySet<HomeTab>>(() => new Set<HomeTab>(['movie']));
   const [tabsFocused, setTabsFocused] = useState(false);
@@ -58,6 +68,9 @@ export function HomeScreen({
         setTabsFocused(false);
         return true;
       }
+      case 'red':
+        onOpenLists();
+        return true;
       case 'back':
         onExit();
         return true;
@@ -67,39 +80,37 @@ export function HomeScreen({
   }, active && tabsFocused);
 
   const contentActive = active && !tabsFocused;
+  const below = { display: 'block', paddingTop: TABS_HEIGHT, height: 1080 } as const;
+  const hidden = { display: 'none' } as const;
 
   return (
-    <div className="tv-col" style={{ height: 1080 }}>
-      <TopTabs
-        selected={tab}
-        focusIndex={active && tabsFocused ? tabFocus : null}
-        onSelect={(next) => {
-          select(next);
-          setTabsFocused(false);
-        }}
-      />
+    <div className="tv-home">
       {visited.has('movie') && (
-        <div style={{ display: tab === 'movie' ? 'block' : 'none' }}>
+        <div style={tab === 'movie' ? { display: 'block' } : hidden}>
           <MediaBrowser
             kind="movie"
             active={contentActive && tab === 'movie'}
+            visible={tab === 'movie'}
             onOpen={onOpenMovie}
+            onPlayMovie={onPlayMovie}
             onFocusTabs={focusTabs}
           />
         </div>
       )}
       {visited.has('series') && (
-        <div style={{ display: tab === 'series' ? 'block' : 'none' }}>
+        <div style={tab === 'series' ? { display: 'block' } : hidden}>
           <MediaBrowser
             kind="series"
             active={contentActive && tab === 'series'}
+            visible={tab === 'series'}
             onOpen={onOpenSeries}
+            onPlayMovie={onPlayMovie}
             onFocusTabs={focusTabs}
           />
         </div>
       )}
       {visited.has('live') && (
-        <div style={{ display: tab === 'live' ? 'block' : 'none' }}>
+        <div style={tab === 'live' ? below : hidden}>
           <LiveBrowser
             active={contentActive && tab === 'live'}
             onPlay={onPlayLive}
@@ -108,8 +119,20 @@ export function HomeScreen({
         </div>
       )}
       {tab === 'account' && (
-        <AccountPanel active={contentActive} onFocusTabs={focusTabs} onLogout={onLogout} />
+        <div style={below}>
+          <AccountPanel active={contentActive} onFocusTabs={focusTabs} onOpenLists={onOpenLists} />
+        </div>
       )}
+
+      <TopTabs
+        selected={tab}
+        focusIndex={active && tabsFocused ? tabFocus : null}
+        listName={activeList?.name ?? null}
+        onSelect={(next) => {
+          select(next);
+          setTabsFocused(false);
+        }}
+      />
     </div>
   );
 }

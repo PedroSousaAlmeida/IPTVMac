@@ -39,7 +39,7 @@ npm install
 npm run dev          # http://localhost:5173 (só localhost)
 ```
 
-- **Conta:** faça login na tela, ou copie `.env.example` para `.env.local` (fora do git) e
+- **Conta:** adicione uma lista na tela (link M3U ou servidor + usuário + senha), ou copie `.env.example` para `.env.local` (fora do git) e
   preencha `VITE_XTREAM_SERVER`, `VITE_XTREAM_USERNAME`, `VITE_XTREAM_PASSWORD`.
 - **CORS:** no `npm run dev` toda chamada à API passa por `/__proxy?url=...`, um middleware que só
   existe no servidor de desenvolvimento (não vai para o build) e não registra nada (a URL tem a
@@ -238,7 +238,17 @@ Com `UPDATE_PUBLIC_KEY = null` a casca roda só a versão de fábrica (atualiza�
 - **Credenciais em `localStorage`.** O Tizen não tem Keychain. O armazenamento é isolado por app
   (outro app não lê), mas não é cifrado. Aceito para uso pessoal. Nada de credencial em arquivo
   versionado; `tv/.env.local` está no `.gitignore`.
-- **Dados por conta.** Cache de catálogo, histórico, favoritos e último canal ficam no IndexedDB
+- **Várias listas.** Cada conta Xtream é uma lista com nome dado pelo usuário, guardada no
+  `localStorage` (`iptv.accounts.v1`); a conta única das versões antigas vira a primeira lista
+  sozinha. O app abre na última lista usada; sem nenhuma, no login.
+  - **Minhas listas** (aba Conta → "Trocar de lista", ou tecla **vermelha** na aba Conta e na
+    barra de abas): OK abre a lista, verde adiciona, amarelo renomeia, vermelho remove. A tela
+    mostra nome e host, nunca a senha. A lista ativa aparece no topo e na aba Conta.
+  - **Trocar** não usa a rede: cancela as cargas da lista anterior e abre a nova com o cache dela.
+  - **Remover** pergunta antes e, depois, se apaga também histórico e favoritos (padrão: manter).
+    O cache de catálogos da lista sempre sai; o histórico mantido volta se a mesma lista for
+    adicionada de novo.
+- **Dados por lista.** Cache de catálogo, histórico, favoritos e último canal ficam no IndexedDB
   com chave `hash(servidor + usuário)`, nunca a senha. Trocar a senha mantém tudo.
 - **Catálogo:** uma requisição por tipo, filtro local, cache mostrado na hora. Com cache de menos
   de 6 h o app não baixa de novo ao abrir (o JSON de ~7 MB pesa no processador da TV); o botão

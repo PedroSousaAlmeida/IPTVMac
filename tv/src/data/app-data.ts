@@ -1,5 +1,5 @@
 import type { MediaKind } from '../api/types';
-import { CatalogStore, type CatalogItemOf } from './catalog-store';
+import { CatalogStore, catalogCacheKey, type CatalogItemOf } from './catalog-store';
 import { DetailsStore } from './details-store';
 import { EpgStore } from './epg-store';
 import { appStore, type KeyValueStore } from './kv-store';
@@ -12,7 +12,15 @@ export interface AppData {
   details: DetailsStore;
   epg: EpgStore;
   userData: UserDataStore;
+  /**
+   * Tira a lista da TV e apaga o cache de catálogos dela. Com `deleteHistory`, apaga também
+   * histórico, favoritos e "continuar assistindo"; sem, ficam guardados (adicionar a mesma
+   * lista de novo traz tudo de volta).
+   */
+  removeAccount: (id: string, options: { deleteHistory: boolean }) => Promise<void>;
 }
+
+const MEDIA_KINDS: readonly MediaKind[] = ['movie', 'series', 'live'];
 
 /** Liga as peças: trocar de conta troca catálogo, detalhes, guia e histórico juntos. */
 export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): AppData {
@@ -38,7 +46,21 @@ export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): App
   };
   sync();
   session.subscribe(sync);
-  return { session, catalogs, details, epg, userData };
+
+  const removeAccount = async (
+    id: string,
+    { deleteHistory }: { deleteHistory: boolean },
+  ): Promise<void> => {
+    // Antes de trocar: descarta a gravação pendente desta lista (síncrono até o primeiro await).
+    const history = deleteHistory ? userData.deleteAccount(id) : Promise.resolve();
+    session.removeAccount(id);
+    await Promise.all([
+      history,
+      ...MEDIA_KINDS.map((kind) => kv.del(catalogCacheKey(kind, id)).catch(() => undefined)),
+    ]);
+  };
+
+  return { session, catalogs, details, epg, userData, removeAccount };
 }
 
 let instance: AppData | undefined;

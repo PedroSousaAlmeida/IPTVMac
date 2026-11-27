@@ -19,6 +19,7 @@ export {
   type SaveProgressInput,
 } from './user-data-store';
 export type { CatalogState, CatalogItemOf } from './catalog-store';
+export type { AccountSummary } from './session-store';
 export type { NowNext } from './epg-store';
 
 import type { LiveChannel, MovieInfo, SeriesInfo } from '../api/types';
