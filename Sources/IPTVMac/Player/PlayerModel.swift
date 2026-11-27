@@ -21,6 +21,10 @@ final class PlayerModel {
     private(set) var isMuted = false
     private(set) var audioTracks: [MpvTrack] = []
     private(set) var subtitleTracks: [MpvTrack] = []
+    /// Falha que recarregar não resolve: o core não subiu ou a saída de vídeo falhou.
+    private(set) var isFatal = false
+    /// Vale tentar de novo / outro formato (falha de carga, não de inicialização).
+    var canRetry: Bool { !isFatal }
     private var pausedForCache = false
     private var isSeeking = false
 
@@ -37,6 +41,11 @@ final class PlayerModel {
     @ObservationIgnored private var layer: MPVVideoLayer?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var closed = false
+    /// Arquivo/título atuais: `load` pode chegar antes de a mpv terminar de subir.
+    @ObservationIgnored private var currentURL: URL?
+    @ObservationIgnored private var currentTitle = ""
+    /// Geração da carga atual: eventos de cargas anteriores (que chegam atrasados) são ignorados.
+    @ObservationIgnored private var generation: UInt64 = 1
 
     nonisolated init() {}
 
@@ -47,6 +56,8 @@ final class PlayerModel {
     func start(url: URL, title: String, startAt: Double? = nil, extraOptions: [(String, String)] = []) {
         guard !started else { return }
         started = true
+        currentURL = url
+        currentTitle = title
         // Preferências das Configurações primeiro; extraOptions de quem chama vence se repetir.
         let prefs = PlayerPreferences.current
         var options: [(String, String)] = [
@@ -69,19 +80,47 @@ final class PlayerModel {
                 return
             }
             guard let core else {
+                self.isFatal = true
                 self.phase = .failed("Não foi possível iniciar o player de vídeo.")
                 return
             }
             self.core = core
             if let layer = self.layer { core.attach(layer) }
             // O loadfile só sai quando o render context da camada existir (ver MpvCore.start).
-            core.start(url: url) { [weak self] event in self?.apply(event) }
+            // Se houve `load` enquanto a mpv subia, toca o arquivo mais recente com o título certo.
+            core.start(url: self.currentURL ?? url, title: self.currentTitle, generation: self.generation) {
+                [weak self] event, generation in self?.apply(event, generation: generation)
+            }
         }
+    }
+
+    /// Troca o stream no mesmo player (zapping de canais), sem recriar a mpv nem piscar a tela.
+    /// Zera o estado do arquivo anterior, inclusive uma falha de carga, para o novo poder tocar.
+    /// Falha fatal (`isFatal`) continua na tela: recarregar não resolveria.
+    func load(url: URL, title: String) {
+        guard !closed else { return }
+        currentURL = url
+        currentTitle = title
+        guard !isFatal else { return }
+        generation += 1
+        phase = .loading
+        isPaused = false
+        position = 0
+        duration = 0
+        isEnded = false
+        pausedForCache = false
+        isSeeking = false
+        audioTracks = []
+        subtitleTracks = []
+        // Sem core ainda: o start pega currentURL/currentTitle/generation.
+        core?.load(url: url, title: title, generation: generation)
     }
 
     func attach(_ layer: MPVVideoLayer) {
         self.layer = layer
-        core?.attach(layer)
+        guard let core else { return }
+        core.attach(layer)
+        isFatal = false // camada nova, render context novo: a falha de vídeo anterior pode não se repetir
     }
 
     /// Fecha o player. Seguro no meio do carregamento e se chamado mais de uma vez.
@@ -100,7 +139,9 @@ final class PlayerModel {
     // MARK: - Ações
 
     func togglePause() {
-        if isEnded {
+        if isEnded, duration <= 0, let url = currentURL {
+            load(url: url, title: currentTitle) // ao vivo: não há para onde voltar, reconecta
+        } else if isEnded {
             core?.command(["seek", "0", "absolute"])
             core?.command(["set", "pause", "no"])
         } else {
@@ -135,7 +176,8 @@ final class PlayerModel {
 
     // MARK: - Eventos
 
-    private func apply(_ event: MpvEvent) {
+    private func apply(_ event: MpvEvent, generation eventGeneration: UInt64) {
+        guard eventGeneration == MpvGeneration.global || eventGeneration == generation else { return }
         if case .failed = phase { return }
         switch event {
         case .timePos(let t): position = t
@@ -151,7 +193,10 @@ final class PlayerModel {
             subtitleTracks = tracks.filter { $0.kind == .sub }
         case .playbackRestart:
             phase = .playing
+        case .endOfFile:
+            isEnded = true // sem keep-open (ao vivo): o servidor encerrou o stream
         case .loadFailed(let code):
+            if code == MpvErrorCode.videoOutputFailed { isFatal = true }
             phase = .failed(Self.message(for: code))
         }
     }

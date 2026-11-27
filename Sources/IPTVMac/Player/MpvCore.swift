@@ -33,16 +33,30 @@ enum MpvEvent: Sendable {
     case playbackRestart
     /// Fim de arquivo com erro: código `mpv_error` (negativo). Nunca o texto da mpv.
     case loadFailed(Int32)
+    /// Fim limpo do arquivo sem `keep-open` (ex.: o servidor encerrou o stream ao vivo).
+    case endOfFile
+}
+
+/// Geração de carga: cada `start`/`load` recebe uma (crescente, > 0). Eventos do arquivo
+/// chegam com a geração dele; `MpvGeneration.global` marca propriedades que não são do arquivo
+/// (pausa, volume, mudo), aceitas sempre.
+enum MpvGeneration {
+    static let global: UInt64 = 0
+    /// Arquivo cuja geração ainda não é conhecida: quem recebe descarta.
+    static let unknown: UInt64 = .max
 }
 
 /// Dono do `mpv_handle`: opções, comandos e a thread de eventos.
 ///
 /// `@unchecked Sendable` é seguro porque:
 /// - a API cliente da mpv é thread-safe (tudo menos `mpv_wait_event`, que só a thread de eventos chama);
-/// - o estado mutável (`alive`, `quitRequested`, `layer`, `pendingURL`, ...) só é lido/escrito com `lock`;
-/// - toda chamada que usa o handle roda com `lock` e checa `alive`, e só a thread de eventos
-///   destrói o handle, depois de marcar `alive = false` com o lock. Logo ninguém usa o handle
-///   depois do `mpv_terminate_destroy`.
+/// - o estado mutável (`alive`, `quitRequested`, `layer`, `pending`, ...) só é lido/escrito com `lock`;
+/// - chamadas que não bloqueiam (`mpv_command_async`) rodam com `lock` e checam `alive`;
+/// - chamadas que bloqueiam (`mpv_set_property_string`) rodam só na fila serial `queue`, sem
+///   segurar `lock`, depois de checar `alive` com o lock;
+/// - o handle só é destruído DENTRO de `queue`, depois de `alive = false` (com o lock): todo
+///   trabalho já na fila termina antes e o que vier depois vê `alive == false`. Logo ninguém
+///   usa o handle depois do `mpv_terminate_destroy`.
 /// - `MPVVideoLayer` (não Sendable) só é usada pelos métodos documentados como thread-safe
 ///   (`attachMPVHandle`, `shutdown`).
 final class MpvCore: @unchecked Sendable {
@@ -52,6 +66,9 @@ final class MpvCore: @unchecked Sendable {
 
     private let handle: OpaquePointer
     private let lock = NSLock()
+    /// Fila serial dos comandos: mantém a ordem título → pause → loadfile → demais comandos
+    /// sem bloquear a main (as escritas síncronas de propriedade esperam o core da mpv).
+    private let queue = DispatchQueue(label: "iptvmac.mpv.commands", qos: .userInitiated)
     // Protegidos por `lock`:
     private var alive = true
     private var quitRequested = false
@@ -59,8 +76,12 @@ final class MpvCore: @unchecked Sendable {
     private var layer: MPVVideoLayer?
     private var renderReady = false      // mpv_render_context da camada atual já existe
     private var renderFailed = false
-    private var pendingURL: URL?         // loadfile esperando o render context
-    private var onEvent: (@MainActor @Sendable (MpvEvent) -> Void)?
+    private var pending: (url: URL, generation: UInt64)? // loadfile esperando o render context
+    private var lastGeneration: UInt64 = MpvGeneration.global // geração do último start/load
+    private var onEvent: EventHandler?
+
+    /// Recebe o evento e a geração da carga a que ele pertence.
+    typealias EventHandler = @MainActor @Sendable (MpvEvent, UInt64) -> Void
 
     private enum Observed: UInt64, CaseIterable {
         case timePos = 1, duration, pause, pausedForCache, seeking, volume, mute, eofReached, trackList
@@ -117,7 +138,7 @@ final class MpvCore: @unchecked Sendable {
             ("cache-secs", "300"),
             ("network-timeout", "30"),
             ("alang", "por,pt,pob,eng,en"),
-            ("force-media-title", title),
+            ("force-media-title", Self.safeTitle(title)),
         ]
         let options = defaults + extraOptions // a última atribuição de uma opção vence
         for (name, value) in options { mpv_set_option_string(h, name, value) }
@@ -136,23 +157,22 @@ final class MpvCore: @unchecked Sendable {
 
     /// Começa a thread de eventos e carrega o arquivo assim que o render context existir
     /// (render.h: criar o render context antes de começar a reprodução, senão o vídeo não sobe).
-    /// `onEvent` é chamado na main thread.
-    func start(url: URL, onEvent: @escaping @MainActor @Sendable (MpvEvent) -> Void) {
+    /// `onEvent` é chamado na main thread. `title` é o atual (pode ter mudado desde o init);
+    /// a posição inicial (`start` das opções) continua valendo para este primeiro arquivo.
+    func start(url: URL, title: String, generation: UInt64, onEvent: @escaping EventHandler) {
         lock.lock()
-        defer { lock.unlock() }
-        guard alive, !quitRequested, !eventThreadStarted else { return }
+        guard alive, !quitRequested, !eventThreadStarted else {
+            lock.unlock()
+            return
+        }
         eventThreadStarted = true
         self.onEvent = onEvent
         let thread = Thread { [self] in eventLoop(onEvent: onEvent) }
         thread.name = "iptvmac.mpv.events"
         thread.qualityOfService = .userInitiated
         thread.start()
-        if renderReady {
-            sendCommandLocked(["loadfile", url.absoluteString, "replace"])
-        } else {
-            pendingURL = url
-        }
-        if renderFailed { Self.post(.loadFailed(MpvErrorCode.videoOutputFailed), to: onEvent) }
+        lock.unlock()
+        enqueueLoad(url: url, title: title, generation: generation, isFirstFile: true)
     }
 
     /// Liga a camada de vídeo ao core (cria o render context na fila de render da camada).
@@ -186,20 +206,23 @@ final class MpvCore: @unchecked Sendable {
             lock.unlock()
             return
         }
-        var failureHandler: (@MainActor @Sendable (MpvEvent) -> Void)?
+        var failureHandler: EventHandler?
         if ok {
             renderReady = true
-            if let url = pendingURL {
-                pendingURL = nil
-                sendCommandLocked(["loadfile", url.absoluteString, "replace"])
+            if let pending {
+                self.pending = nil
+                sendLoadfileLocked(pending.url, generation: pending.generation)
             }
         } else {
             renderFailed = true
-            pendingURL = nil
+            pending = nil
             failureHandler = onEvent
         }
+        let generation = lastGeneration
         lock.unlock()
-        if let failureHandler { Self.post(.loadFailed(MpvErrorCode.videoOutputFailed), to: failureHandler) }
+        if let failureHandler {
+            Self.post(.loadFailed(MpvErrorCode.videoOutputFailed), generation: generation, to: failureHandler)
+        }
     }
 
     /// Encerra: libera o render context (precisa vir antes do destroy) e pede `quit`.
@@ -215,7 +238,7 @@ final class MpvCore: @unchecked Sendable {
             return
         }
         quitRequested = true
-        pendingURL = nil
+        pending = nil
         guard let layer else {
             finishShutdownLocked()
             return
@@ -241,37 +264,115 @@ final class MpvCore: @unchecked Sendable {
             lock.unlock()
             return
         }
-        // Sem thread de eventos ninguém destruiria o handle: destrói aqui, numa fila de fundo
-        // (mpv_terminate_destroy espera o core parar). `alive = false` antes, com o lock, para
-        // nenhum comando usar o handle depois.
+        // Sem thread de eventos ninguém destruiria o handle: destrói aqui, na fila de comandos
+        // (depois de todo trabalho já enfileirado; mpv_terminate_destroy espera o core parar).
+        // `alive = false` antes, com o lock, para nenhum comando usar o handle depois.
         alive = false
         lock.unlock()
-        DispatchQueue.global(qos: .utility).async { [self] in mpv_terminate_destroy(handle) }
+        queue.async { [self] in mpv_terminate_destroy(handle) }
     }
 
     // MARK: - Comandos (assíncronos: nunca travam quem chama)
 
-    func command(_ args: [String]) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard alive, !quitRequested else { return }
-        sendCommandLocked(args)
+    /// Troca o arquivo sem recriar a mpv (zapping de canais ao vivo). Não bloqueia quem chama.
+    /// `generation` identifica esta carga: os eventos do arquivo voltam com ela.
+    func load(url: URL, title: String, generation: UInt64) {
+        enqueueLoad(url: url, title: title, generation: generation, isFirstFile: false)
     }
 
-    private func sendCommandLocked(_ args: [String]) {
+    /// Na fila serial, em ordem: título (síncrono, para a mpv nunca derivar o título da URL,
+    /// que contém usuário e senha), `start`/`pause` do arquivo novo e só então o `loadfile`.
+    private func enqueueLoad(url: URL, title: String, generation: UInt64, isFirstFile: Bool) {
+        lock.lock()
+        lastGeneration = generation
+        lock.unlock()
+        queue.async { [self] in
+            guard isUsable() else { return }
+            mpv_set_property_string(handle, "force-media-title", Self.safeTitle(title))
+            if !isFirstFile {
+                mpv_set_property_string(handle, "start", "none") // a retomada vale só para o 1º arquivo
+                mpv_set_property_string(handle, "pause", "no")   // o canal novo nunca abre pausado
+            }
+            lock.lock()
+            guard alive, !quitRequested else {
+                lock.unlock()
+                return
+            }
+            if renderFailed {
+                // Sem saída de vídeo não há o que carregar: avisa em vez de esperar para sempre.
+                let handler = onEvent
+                lock.unlock()
+                if let handler {
+                    Self.post(.loadFailed(MpvErrorCode.videoOutputFailed), generation: generation, to: handler)
+                }
+                return
+            }
+            if renderReady {
+                sendLoadfileLocked(url, generation: generation)
+            } else {
+                pending = (url, generation)
+            }
+            lock.unlock()
+        }
+    }
+
+    /// Título (na fila, mesmo motivo do `load`).
+    func setTitle(_ title: String) {
+        queue.async { [self] in
+            guard isUsable() else { return }
+            mpv_set_property_string(handle, "force-media-title", Self.safeTitle(title))
+        }
+    }
+
+    /// Comandos passam pela mesma fila para não ultrapassarem um `load` anterior.
+    func command(_ args: [String]) {
+        queue.async { [self] in
+            lock.lock()
+            defer { lock.unlock() }
+            guard alive, !quitRequested else { return }
+            sendCommandLocked(args)
+        }
+    }
+
+    /// Na `queue`: o handle segue válido até o fim do trabalho atual (ver nota da classe).
+    private func isUsable() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive && !quitRequested
+    }
+
+    /// Título nunca vazio: com `force-media-title` vazio a mpv volta a derivar o título da URL.
+    static func safeTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "IPTVMac" : trimmed
+    }
+
+    private func sendLoadfileLocked(_ url: URL, generation: UInt64) {
+        sendCommandLocked(["loadfile", url.absoluteString, "replace"], replyID: generation)
+    }
+
+    /// `replyID` volta no MPV_EVENT_COMMAND_REPLY (0 = comando comum, > 0 = geração de um loadfile).
+    private func sendCommandLocked(_ args: [String], replyID: UInt64 = 0) {
         let owned = args.map { strdup($0) }
         defer { owned.forEach { free($0) } }
         var argv: [UnsafePointer<CChar>?] = owned.map { $0.map { UnsafePointer($0) } }
         argv.append(nil)
         argv.withUnsafeMutableBufferPointer { buffer in
-            _ = mpv_command_async(handle, 0, buffer.baseAddress)
+            _ = mpv_command_async(handle, replyID, buffer.baseAddress)
         }
     }
 
     // MARK: - Thread de eventos
 
-    private func eventLoop(onEvent: @escaping @MainActor @Sendable (MpvEvent) -> Void) {
-        func post(_ event: MpvEvent) { Self.post(event, to: onEvent) }
+    /// Cada `loadfile` sai com a geração em `reply_userdata`; a resposta diz o
+    /// `playlist_entry_id` criado, e START_FILE/END_FILE trazem esse id. Assim cada evento
+    /// do arquivo é marcado com a geração dele, e eventos atrasados de uma carga antiga
+    /// (zapping, fallback de formato) não mexem no estado da carga nova.
+    private func eventLoop(onEvent: @escaping EventHandler) {
+        var fileGeneration = MpvGeneration.unknown // geração do arquivo aberto agora
+        var currentEntryID: Int64?
+        var entryGenerations: [Int64: UInt64] = [:]
+        func post(_ event: MpvEvent, _ generation: UInt64) { Self.post(event, generation: generation, to: onEvent) }
         var lastPostedTime = -1.0
 
         loop: while true {
@@ -279,18 +380,47 @@ final class MpvCore: @unchecked Sendable {
             switch event.event_id {
             case MPV_EVENT_SHUTDOWN:
                 break loop
+            case MPV_EVENT_COMMAND_REPLY:
+                let generation = event.reply_userdata
+                guard generation != 0 else { break } // comando comum
+                if event.error < 0 {
+                    post(.loadFailed(event.error), generation) // loadfile recusado
+                    break
+                }
+                guard let data = event.data,
+                      let entryID = Self.playlistEntryID(data.assumingMemoryBound(to: mpv_event_command.self).pointee.result)
+                else { break }
+                entryGenerations[entryID] = generation
+                if entryID == currentEntryID { fileGeneration = generation }
+            case MPV_EVENT_START_FILE:
+                guard let data = event.data else { break }
+                let entryID = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
+                currentEntryID = entryID
+                fileGeneration = entryGenerations[entryID] ?? MpvGeneration.unknown
+                entryGenerations = entryGenerations.filter { $0.key >= entryID } // ids só crescem
+                lastPostedTime = -1
             case MPV_EVENT_PLAYBACK_RESTART:
-                post(.playbackRestart)
+                post(.playbackRestart, fileGeneration)
             case MPV_EVENT_END_FILE:
                 guard let data = event.data else { break }
                 let end = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
-                if end.reason == MPV_END_FILE_REASON_ERROR { post(.loadFailed(end.error)) }
+                let generation = entryGenerations[end.playlist_entry_id]
+                    ?? (end.playlist_entry_id == currentEntryID ? fileGeneration : MpvGeneration.unknown)
+                if end.reason == MPV_END_FILE_REASON_ERROR {
+                    post(.loadFailed(end.error), generation)
+                } else if end.reason == MPV_END_FILE_REASON_EOF {
+                    post(.endOfFile, generation)
+                }
+                if end.playlist_entry_id == currentEntryID {
+                    currentEntryID = nil
+                    fileGeneration = MpvGeneration.unknown
+                }
             case MPV_EVENT_PROPERTY_CHANGE:
                 guard let observed = Observed(rawValue: event.reply_userdata),
                       let data = event.data else { break }
                 let prop = data.assumingMemoryBound(to: mpv_event_property.self).pointee
                 if observed == .trackList {
-                    post(.tracks(readTracks()))
+                    post(.tracks(readTracks()), fileGeneration)
                     break
                 }
                 guard let value = prop.data else { break } // propriedade indisponível
@@ -304,23 +434,23 @@ final class MpvCore: @unchecked Sendable {
                         // time-pos muda a cada quadro; a UI só precisa de ~4 atualizações/s.
                         guard abs(d - lastPostedTime) >= 0.25 else { break }
                         lastPostedTime = d
-                        post(.timePos(d))
+                        post(.timePos(d), fileGeneration)
                     case .duration:
                         guard (0...Self.maxSaneSeconds).contains(d) else { break }
-                        post(.duration(d))
-                    case .volume: post(.volume(d))
+                        post(.duration(d), fileGeneration)
+                    case .volume: post(.volume(d), MpvGeneration.global)
                     default: break
                     }
                 case MPV_FORMAT_FLAG:
                     let flag = value.assumingMemoryBound(to: Int32.self).pointee != 0
                     switch observed {
-                    case .pause: post(.pause(flag))
-                    case .pausedForCache: post(.pausedForCache(flag))
+                    case .pause: post(.pause(flag), MpvGeneration.global)
+                    case .pausedForCache: post(.pausedForCache(flag), fileGeneration)
                     case .seeking:
                         if !flag { lastPostedTime = -1 } // garante posição nova logo após o seek
-                        post(.seeking(flag))
-                    case .mute: post(.mute(flag))
-                    case .eofReached: post(.eofReached(flag))
+                        post(.seeking(flag), fileGeneration)
+                    case .mute: post(.mute(flag), MpvGeneration.global)
+                    case .eofReached: post(.eofReached(flag), fileGeneration)
                     default: break
                     }
                 default:
@@ -336,12 +466,25 @@ final class MpvCore: @unchecked Sendable {
         layer?.shutdown() // caso o core tenha saído sozinho: render context antes do destroy
         layer = nil
         lock.unlock()
-        mpv_terminate_destroy(handle)
+        // Na fila de comandos: espera o trabalho em andamento (que pode estar usando o handle).
+        queue.async { [self] in mpv_terminate_destroy(handle) }
+    }
+
+    /// `playlist_entry_id` do resultado do `loadfile` (um mapa).
+    private static func playlistEntryID(_ node: mpv_node) -> Int64? {
+        guard node.format == MPV_FORMAT_NODE_MAP, let list = node.u.list?.pointee,
+              let keys = list.keys, let values = list.values else { return nil }
+        for i in 0..<Int(list.num) {
+            guard let key = keys[i], String(cString: key) == "playlist_entry_id" else { continue }
+            let value = values[i]
+            return value.format == MPV_FORMAT_INT64 ? value.u.int64 : nil
+        }
+        return nil
     }
 
     /// Entrega na main via DispatchQueue (FIFO): a ordem dos eventos importa.
-    private static func post(_ event: MpvEvent, to onEvent: @escaping @MainActor @Sendable (MpvEvent) -> Void) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { onEvent(event) } }
+    private static func post(_ event: MpvEvent, generation: UInt64, to onEvent: @escaping EventHandler) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { onEvent(event, generation) } }
     }
 
     /// Lê `track-list` como JSON (é assim que a mpv converte propriedades do tipo node para string).

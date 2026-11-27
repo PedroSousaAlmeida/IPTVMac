@@ -90,3 +90,28 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 ### 2026-11-27: primeira release (v0.1.0)
 - Distribuída como `IPTVMac-<versão>-arm64.zip` (ditto, sem `__MACOSX`) anexado à release do GitHub. Não notarizada: as notas explicam `brew install mpv` e o "botão direito → Abrir".
 - Antes de anexar: conferir o conteúdo do zip e rodar `strings` no executável procurando credenciais.
+
+### 2026-11-27: TV ao vivo entra no escopo
+- Terceira seção (Filmes | Séries | TV ao vivo). Canais em lista (logo, número, nome, programa atual/próximo), não em grade de capas.
+- Stream `{server}/live/{U}/{P}/{stream_id}.ts`, com `.m3u8` como alternativa automática se o `.ts` falhar.
+- Guia (EPG) via `get_short_epg` só para canais visíveis, com concorrência limitada e cache curto; títulos em base64 decodificados com tolerância.
+- Player em modo ao vivo: sem seek, troca rápida de canal (↑/↓, número digitado), favoritos e último canal. Ao vivo não entra no histórico de filmes/séries.
+
+### 2026-11-27: favoritos e último canal no SQLite do histórico
+- Favoritos de canais (e, no futuro, de filmes/séries: a tabela tem coluna de tipo) e o último canal assistido ficam no mesmo banco por conta do `WatchHistory`, seguindo a regra "dados do usuário em SQLite".
+- Catálogo de canais próprio (`LiveCatalog`), não o de filmes: ordem pelo número do provedor, filtro de favoritos e listas por categoria pré-calculadas para o zapping custar quase nada na main thread. Digitar o número também busca o canal.
+- Guia: no máximo 4 chamadas simultâneas, pedido mais recente primeiro, cancelado quando a linha sai da tela; cache de 5 min por canal (renovado se o último programa já acabou); 60 s de espera depois de falha; até 1.500 canais em memória. Base64 só é decodificado se o resultado for UTF-8 legível. Horários pelo timestamp; texto só como reserva (UTC).
+
+### 2026-11-27: Favoritos e Assistidos recentemente em Filmes e Séries
+- Mesma experiência da TV ao vivo: entradas no topo da sidebar com contagem. Favoritos na tabela `favorites` do SQLite com kind `movie`/`series`; Assistidos recentemente vem do histórico (inclui os já vistos), um item por série, mais recente primeiro.
+- Favoritos: coração (não estrela: na capa a estrela já é a nota) nos detalhes, no menu de contexto e como selo discreto na capa. A lista segue busca e ordenação; a vitrine ganha a faixa "Seus favoritos" (até 20) abaixo de "Continuar assistindo", escondida se vazia. O `MediaCatalog` lê o Set de favoritos uma vez e as capas consultam a memória, nunca o banco.
+- Assistidos recentemente: `WatchHistory.recent(kind:limit:)` (no máximo 200, por `updated_at`; série agrupada com `ROW_NUMBER() OVER (PARTITION BY series_id)`). Segue a ordem do histórico (o menu de ordenação fica desligado), com busca; itens fora do catálogo ficam de fora. Recarrega com o `WatchStore.reload()` ao voltar do player.
+- "Remover do histórico" não apaga progresso nem "visto": grava em `recent_hidden (kind, id, hidden_at)` e o item volta se for tocado de novo depois. Apagar o progresso faria um clique errado perder os "vistos" de uma série inteira.
+
+### 2026-11-27: histórico e favoritos separados por conta (como perfis)
+- Decisão do usuário: cada conta (servidor + usuário) tem seu próprio histórico, favoritos e "continuar assistindo". Trocar de conta troca as listas; nada é apagado, voltar para a conta traz tudo de volta.
+
+### 2026-11-27: troca de canal segura na mesma mpv (revisão Gemini)
+- Cada `load` ganha uma geração (via `playlist_entry_id` da mpv); eventos de cargas antigas (início, falha, fim do arquivo anterior) são descartados. Trocar de canal zera a pausa.
+- Comandos que mexem no handle da mpv (título → start → loadfile) passam por uma fila serial do `MpvCore`, na ordem, sem bloquear a main thread.
+- Ao vivo: fim de stream mostra "Reconectar"; falha ao iniciar o player não deixa spinner infinito.

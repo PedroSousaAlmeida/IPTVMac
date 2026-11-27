@@ -2,11 +2,11 @@ import Foundation
 
 /// Arquivos do catálogo em disco (aba Biblioteca das Configurações e logout).
 ///
-/// Mexe só nos arquivos de cache de catálogo (`catalog-*.json`, `series-*.json`) dentro de
+/// Mexe só nos arquivos de cache de catálogo (`catalog-*.json`, `series-*.json`, `live-*.json`) dentro de
 /// `CatalogCache.defaultDirectory`: outros dados do app nessa pasta (ex. histórico) ficam intactos.
 /// Tudo síncrono e sem isolamento: chame de uma task fora da main thread.
 enum LibraryStorage {
-    private static let prefixes = ["catalog-", "series-"]
+    private static let prefixes = ["catalog-", "series-", "live-"]
 
     struct Summary: Equatable, Sendable {
         /// Bytes dos arquivos de catálogo.
@@ -36,7 +36,7 @@ enum LibraryStorage {
         return Summary(catalogBytes: bytes, lastUpdated: latest)
     }
 
-    /// Cache de catálogo de uma conta (filmes e séries). Usado no logout.
+    /// Cache de catálogo de uma conta (filmes, séries e canais). Usado no logout.
     static func deleteCatalog(for credentials: Credentials) {
         CatalogCache.deleteAll(for: credentials)
     }

@@ -18,6 +18,10 @@ enum CatalogSort: String, CaseIterable, Identifiable, Sendable {
 /// O que está selecionado na sidebar.
 enum CatalogScope: Hashable, Sendable {
     case all
+    /// Favoritos da conta (tabela `favorites` do SQLite), na ordenação escolhida.
+    case favorites
+    /// "Assistidos recentemente": ordem do histórico (mais recente primeiro), ignora a ordenação.
+    case recent
     case category(String)
 }
 
@@ -66,21 +70,42 @@ struct CatalogIndex<Item: CatalogItem>: Sendable {
 
     func item(id: Int) -> Item? { positionByID[id].map { items[$0] } }
 
-    func filter(scope: CatalogScope, sort: CatalogSort, query: String) -> [Item] {
+    /// Quantos destes ids existem no catálogo (favoritos/recentes de itens que o provedor tirou não contam).
+    func presentCount<S: Sequence>(_ ids: S) -> Int where S.Element == Int {
+        ids.reduce(0) { $0 + (positionByID[$1] == nil ? 0 : 1) }
+    }
+
+    /// `favorites` só vale para `.favorites`; `recent` (ids, mais recente primeiro) só para `.recent`.
+    func filter(scope: CatalogScope, sort: CatalogSort, query: String,
+                favorites: Set<Int> = [], recent: [Int] = []) -> [Item] {
+        let tokens = Movie.normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        let matches = { (item: Item) in tokens.isEmpty || tokens.allSatisfy { item.searchKey.contains($0) } }
+
+        // Recentes: a ordem é a do histórico, não a do catálogo. Id que sumiu do catálogo fica de fora.
+        if case .recent = scope {
+            var seen = Set<Int>()
+            return recent.compactMap { id in
+                guard seen.insert(id).inserted, let i = positionByID[id], matches(items[i]) else { return nil }
+                return items[i]
+            }
+        }
+
         let order: [Int] = switch sort {
         case .recent: byRecent
         case .name: byName
         case .rating: byRating
         }
-        let tokens = Movie.normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
         let category: String? = if case .category(let id) = scope { id } else { nil }
+        let onlyFavorites = scope == .favorites
+        if onlyFavorites, favorites.isEmpty { return [] }
 
         var result: [Item] = []
-        result.reserveCapacity(category == nil && tokens.isEmpty ? order.count : 512)
+        result.reserveCapacity(category == nil && !onlyFavorites && tokens.isEmpty ? order.count : 512)
         for i in order {
             let movie = items[i]
             if let category, movie.categoryID != category { continue }
-            if !tokens.isEmpty, !tokens.allSatisfy({ movie.searchKey.contains($0) }) { continue }
+            if onlyFavorites, !favorites.contains(movie.id) { continue }
+            if !matches(movie) { continue }
             result.append(movie)
         }
         return result
@@ -107,6 +132,11 @@ final class MediaCatalog<Item: CatalogItem> {
     private(set) var lastUpdated: Date?
     /// Erro da última atualização. Com dados em cache, a UI mostra discreto; sem dados, tela cheia.
     private(set) var refreshError: String?
+    /// Favoritos e "Assistidos recentemente" que existem no catálogo atual (contagens da sidebar).
+    private(set) var favoritesCount = 0
+    private(set) var recentCount = 0
+    /// Faixa "Seus favoritos" da vitrine (na ordenação atual, no máximo `favoriteShelfLimit`).
+    private(set) var favoriteShelf: [Item] = []
 
     var scope: CatalogScope = .all {
         didSet { if scope != oldValue { applyFilter(debounced: false) } }
@@ -116,6 +146,7 @@ final class MediaCatalog<Item: CatalogItem> {
             guard sort != oldValue else { return }
             UserDefaults.standard.set(sort.rawValue, forKey: Item.kind.sortDefaultsKey)
             applyFilter(debounced: false)
+            updateFavoriteShelf()
         }
     }
     /// Texto da busca. Filtra com debounce de 250ms (limpar a busca aplica na hora).
@@ -124,6 +155,18 @@ final class MediaCatalog<Item: CatalogItem> {
     }
 
     @ObservationIgnored private let client: XtreamClient
+    /// SQLite da conta (favoritos). nil: favoritos só em memória (testes).
+    @ObservationIgnored private let history: WatchHistory?
+    /// Ids favoritos (do SQLite, lidos uma vez no `start`). A grade consulta este Set, nunca o banco.
+    private var favorites: Set<Int> = []
+    /// Ids de "Assistidos recentemente", mais recente primeiro (vêm do `WatchStore`).
+    @ObservationIgnored private var recentIDs: [Int] = []
+    /// Favoritos mudados antes de a leitura do banco terminar (id → favorito?): aplicados por
+    /// cima do que vier do banco, para nem a leitura apagar o toque nem o toque apagar o banco.
+    @ObservationIgnored private var pendingFavoriteChanges: [Int: Bool] = [:]
+    @ObservationIgnored private var favoritesLoaded = false
+    @ObservationIgnored private var lastWrite: Task<Void, Never>?
+    @ObservationIgnored private var shelfTask: Task<Void, Never>?
     @ObservationIgnored private let cacheURL: URL
     @ObservationIgnored private var index: CatalogIndex<Item>?
     @ObservationIgnored private var filterTask: Task<Void, Never>?
@@ -132,9 +175,11 @@ final class MediaCatalog<Item: CatalogItem> {
     @ObservationIgnored private(set) var isClosed = false
 
     static var debounce: Duration { .milliseconds(250) }
+    static var favoriteShelfLimit: Int { 20 }
 
-    init(client: XtreamClient, cacheDirectory: URL? = nil) {
+    init(client: XtreamClient, history: WatchHistory? = nil, cacheDirectory: URL? = nil) {
         self.client = client
+        self.history = history
         self.cacheURL = CatalogCache.fileURL(for: client.credentials, kind: Item.kind, in: cacheDirectory)
         self.sort = UserDefaults.standard.string(forKey: Item.kind.sortDefaultsKey).flatMap(CatalogSort.init) ?? .recent
     }
@@ -142,6 +187,8 @@ final class MediaCatalog<Item: CatalogItem> {
     func title(for scope: CatalogScope) -> String {
         switch scope {
         case .all: Item.kind.allTitle
+        case .favorites: "Favoritos"
+        case .recent: "Assistidos recentemente"
         case .category(let id): categories.first { $0.id == id }?.name ?? Item.kind.section.title
         }
     }
@@ -152,10 +199,68 @@ final class MediaCatalog<Item: CatalogItem> {
     /// Já começou a carregar (a seção foi aberta alguma vez).
     var wasStarted: Bool { started }
 
+    // MARK: Favoritos e recentes
+
+    func isFavorite(_ id: Int) -> Bool { favorites.contains(id) }
+
+    func toggleFavorite(_ id: Int) {
+        let nowFavorite = !favorites.contains(id)
+        if nowFavorite { favorites.insert(id) } else { favorites.remove(id) }
+        if !favoritesLoaded { pendingFavoriteChanges[id] = nowFavorite }
+        favoritesChanged()
+        if let history {
+            let kind = Item.kind.favoritesKind
+            let previous = lastWrite
+            // Em fila: favoritar e desfavoritar rápido nunca grava fora de ordem.
+            lastWrite = Task {
+                await previous?.value
+                await history.setFavorite(kind: kind, id: id, nowFavorite)
+            }
+        }
+    }
+
+    /// Lista nova de "Assistidos recentemente" (o `WatchStore` recarrega ao voltar do player).
+    func setRecent(_ ids: [Int]) {
+        guard ids != recentIDs else { return }
+        recentIDs = ids
+        recentCount = index?.presentCount(Set(ids)) ?? 0
+        if scope == .recent { applyFilter(debounced: false) }
+    }
+
+    private func favoritesChanged() {
+        favoritesCount = index?.presentCount(favorites) ?? 0
+        if scope == .favorites { applyFilter(debounced: false) }
+        updateFavoriteShelf()
+    }
+
+    /// Faixa da vitrine: poucos itens, mas o filtro percorre o catálogo todo, então fora da main thread.
+    private func updateFavoriteShelf() {
+        shelfTask?.cancel()
+        guard let index, !favorites.isEmpty else {
+            if !favoriteShelf.isEmpty { favoriteShelf = [] }
+            return
+        }
+        let sort = sort, favorites = favorites, limit = Self.favoriteShelfLimit
+        shelfTask = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Array(index.filter(scope: .favorites, sort: sort, query: "", favorites: favorites).prefix(limit))
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.favoriteShelf = result
+        }
+    }
+
     /// Chamar uma vez quando a tela aparece. Mostra o cache e atualiza em background.
     func start() async {
         guard !started else { return }
         started = true
+        if let history {
+            let stored = await history.favoriteIDs(kind: Item.kind.favoritesKind)
+            favorites = LiveCatalog.mergeFavorites(stored: stored, pending: pendingFavoriteChanges)
+            favoritesChanged()
+        }
+        favoritesLoaded = true
+        pendingFavoriteChanges = [:]
         let url = cacheURL
         if let cached = await Task.detached(priority: .userInitiated, operation: { CatalogCache.load(from: url, as: Item.self) }).value {
             await apply(cached)
@@ -168,6 +273,7 @@ final class MediaCatalog<Item: CatalogItem> {
     func close() {
         isClosed = true
         filterTask?.cancel()
+        shelfTask?.cancel()
     }
 
     /// Baixa categorias + lista completa e substitui o que está na tela.
@@ -202,11 +308,14 @@ final class MediaCatalog<Item: CatalogItem> {
         let index = await Task.detached(priority: .userInitiated) { CatalogIndex(items: snapshot.items) }.value
         // O cache pode terminar de indexar depois de um refresh: nunca troca dado novo por antigo.
         if let lastUpdated, snapshot.savedAt < lastUpdated { return }
+        // Logout no meio da indexação: close() já cancelou filtro e vitrine, não recria nada.
+        guard !isClosed else { return }
         self.index = index
         var seen = Set<String>()
         categories = snapshot.categories.filter { seen.insert($0.id).inserted }
         counts = index.counts
         totalCount = index.totalCount
+        recentCount = index.presentCount(Set(recentIDs))
         lastUpdated = snapshot.savedAt
         hasData = true
         if case .category(let id) = scope, !snapshot.categories.contains(where: { $0.id == id }) {
@@ -214,6 +323,9 @@ final class MediaCatalog<Item: CatalogItem> {
         } else {
             applyFilter(debounced: false)
         }
+        // Também recalcula contagem e faixa de favoritos (itens podem ter saído do catálogo).
+        favoritesCount = index.presentCount(favorites)
+        updateFavoriteShelf()
     }
 
     /// Enter na busca: pula o debounce e espera o filtro terminar, para quem chama
@@ -226,7 +338,7 @@ final class MediaCatalog<Item: CatalogItem> {
     private func applyFilter(debounced: Bool) {
         filterTask?.cancel()
         guard let index else { visible = []; return }
-        let scope = scope, sort = sort, query = query
+        let scope = scope, sort = sort, query = query, favorites = favorites, recent = recentIDs
         isFiltering = true
         filterTask = Task { [weak self] in
             if debounced {
@@ -234,7 +346,7 @@ final class MediaCatalog<Item: CatalogItem> {
                 if Task.isCancelled { return }
             }
             let result = await Task.detached(priority: .userInitiated) {
-                index.filter(scope: scope, sort: sort, query: query)
+                index.filter(scope: scope, sort: sort, query: query, favorites: favorites, recent: recent)
             }.value
             guard !Task.isCancelled, let self else { return }
             self.visible = result
@@ -244,21 +356,27 @@ final class MediaCatalog<Item: CatalogItem> {
 
     /// Mensagem amigável. Nunca inclui URL (a URL da API leva usuário e senha na query).
     private static func message(for error: Error) -> String {
-        switch error {
-        case let error as XtreamError:
-            return error.localizedDescription
-        case let error as URLError:
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "Sem conexão com a internet."
-            case .timedOut: return "O servidor demorou demais para responder."
-            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "Não foi possível conectar ao servidor."
-            default: return "Falha de rede (\(error.code.rawValue))."
-            }
-        case is DecodingError:
-            return "O servidor respondeu num formato inesperado."
-        default:
-            return Item.kind.genericError
+        catalogErrorMessage(error, generic: Item.kind.genericError)
+    }
+}
+
+/// Mensagem fixa por tipo de erro (filmes, séries e canais). Nunca usa `localizedDescription`
+/// de erro de rede: pode conter a URL com a senha.
+func catalogErrorMessage(_ error: Error, generic: String) -> String {
+    switch error {
+    case let error as XtreamError:
+        return error.localizedDescription
+    case let error as URLError:
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost: return "Sem conexão com a internet."
+        case .timedOut: return "O servidor demorou demais para responder."
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "Não foi possível conectar ao servidor."
+        default: return "Falha de rede (\(error.code.rawValue))."
         }
+    case is DecodingError:
+        return "O servidor respondeu num formato inesperado."
+    default:
+        return generic
     }
 }
 

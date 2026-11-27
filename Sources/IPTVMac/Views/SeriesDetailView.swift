@@ -12,6 +12,8 @@ struct SeriesDetailView: View {
     var resume: ResumeRequest?
     let onPlay: (Playback) -> Void
     let onOpenInIINA: (URL) -> Void
+    var isFavorite = false
+    var onToggleFavorite: () -> Void = {}
 
     private enum Load: Equatable {
         case loading
@@ -160,6 +162,8 @@ struct SeriesDetailView: View {
                 .buttonStyle(OutlineButtonStyle())
                 .help("Abre o trailer no navegador")
             }
+
+            FavoriteToggleButton(isFavorite: isFavorite, action: onToggleFavorite)
         }
     }
 

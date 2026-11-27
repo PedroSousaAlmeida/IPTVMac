@@ -406,13 +406,21 @@ private final class ProgressRecorder {
 @MainActor
 @Observable
 final class PlayerChrome {
-    enum Key { case space, left, right, up, down, f, escape }
+    enum Key: Equatable {
+        case space, left, right, up, down, f, escape
+        /// Usadas pelo modo ao vivo (troca de canal, número digitado, lista); o player de filmes ignora.
+        case pageUp, pageDown, enter, l, digit(Int)
+    }
 
     private(set) var isFullScreen = false
     private(set) var controlsVisible = true
     @ObservationIgnored var hoveringControls = false
     @ObservationIgnored var isScrubbing = false {
         didSet { if !isScrubbing { showControls() } }
+    }
+    /// Painel por cima do vídeo aberto (lista de canais do ao vivo): não esconde controles nem cursor.
+    @ObservationIgnored var keepControlsVisible = false {
+        didSet { if !keepControlsVisible { showControls() } }
     }
 
     @ObservationIgnored weak var window: NSWindow? {
@@ -432,6 +440,8 @@ final class PlayerChrome {
     }
 
     @ObservationIgnored private weak var model: PlayerModel?
+    /// Modo ao vivo: decide a tecla antes do padrão. `true` = tratada (o padrão não roda).
+    @ObservationIgnored var keyHandler: ((Key) -> Bool)?
     /// Encerra a sessão atual (grava o progresso e fecha a mpv); usado quando a janela fecha.
     @ObservationIgnored private var finishSession: (() -> Void)?
     @ObservationIgnored private var onClose: (() -> Void)?
@@ -477,6 +487,7 @@ final class PlayerChrome {
         stopped = true
         hoveringControls = false
         isScrubbing = false // antes de cancelar: o didSet agenda um auto-esconder
+        keepControlsVisible = false
         hideTask?.cancel()
         hideTask = nil
         tokens.removeMonitor()
@@ -488,6 +499,7 @@ final class PlayerChrome {
         NSCursor.setHiddenUntilMouseMoves(false)
         onClose = nil
         finishSession = nil
+        keyHandler = nil
         model = nil
     }
 
@@ -511,7 +523,7 @@ final class PlayerChrome {
             try? await Task.sleep(for: .seconds(2.5))
             guard let self, !Task.isCancelled, let model = self.model,
                   !model.isPaused, !model.isEnded, model.phase == .playing,
-                  !self.hoveringControls, !self.isScrubbing else { return }
+                  !self.hoveringControls, !self.isScrubbing, !self.keepControlsVisible else { return }
             self.controlsVisible = false
             if self.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
         }
@@ -532,7 +544,7 @@ final class PlayerChrome {
                     return false
                 }
                 guard isKey else { self.showControls(); return false }
-                guard let key else { return false }
+                guard let key, self.accepts(key) else { return false }
                 self.handle(key)
                 return true
             }
@@ -540,9 +552,18 @@ final class PlayerChrome {
         }
     }
 
+    /// Teclas do ao vivo só são engolidas quando há modo ao vivo; no filme seguem para a janela.
+    private func accepts(_ key: Key) -> Bool {
+        switch key {
+        case .pageUp, .pageDown, .enter, .l, .digit: keyHandler != nil
+        default: true
+        }
+    }
+
     private func handle(_ key: Key) {
         guard let model else { return }
         showControls()
+        if let keyHandler, keyHandler(key) { return }
         switch key {
         case .space: model.togglePause()
         case .left: model.seek(by: -10)
@@ -553,6 +574,7 @@ final class PlayerChrome {
         case .escape:
             // Na janela única, Esc primeiro sai da tela cheia; só depois sai do player.
             if window?.styleMask.contains(.fullScreen) == true { toggleFullScreen() } else { requestClose() }
+        case .pageUp, .pageDown, .enter, .l, .digit: break
         }
     }
 
@@ -597,8 +619,16 @@ final class PlayerChrome {
         case 126: return .up
         case 125: return .down
         case 53: return .escape
+        case 116: return .pageUp
+        case 121: return .pageDown
+        case 36, 76: return .enter
         default:
-            return event.charactersIgnoringModifiers?.lowercased() == "f" ? .f : nil
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "f": return .f
+            case "l": return .l
+            case let c? where c.count == 1: return Int(c).map(Key.digit) // Int() só aceita 0-9 ASCII
+            default: return nil
+            }
         }
     }
 

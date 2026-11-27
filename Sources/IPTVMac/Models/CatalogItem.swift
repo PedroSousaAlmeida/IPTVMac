@@ -2,7 +2,7 @@ import Foundation
 
 /// Seção do app (seletor de topo). O valor bruto vai para o UserDefaults (última escolha).
 enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case movies, series
+    case movies, series, live
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .movies: "Filmes"
         case .series: "Séries"
+        case .live: "TV ao vivo"
         }
     }
 }
@@ -38,6 +39,8 @@ struct CatalogKind: Sendable {
     /// Chave da lista dentro do JSON do cache. Filmes mantêm "movies" (cache antigo continua válido).
     let snapshotKey: String
     let sortDefaultsKey: String
+    /// Valor da coluna `kind` na tabela `favorites` do SQLite da conta.
+    let favoritesKind: String
 
     static let movies = CatalogKind(
         section: .movies, allTitle: "Todos os filmes", singular: "filme", plural: "filmes",
@@ -45,7 +48,7 @@ struct CatalogKind: Sendable {
         shelfTitle: "Adicionados recentemente", addedVerb: "Adicionado",
         emptyCategory: "Nenhum filme nesta categoria", searchAllButton: "Buscar em todos os filmes",
         loadFailedTitle: "Não foi possível carregar os filmes", genericError: "Não foi possível carregar os filmes.",
-        cachePrefix: "catalog", snapshotKey: "movies", sortDefaultsKey: "movies.sort")
+        cachePrefix: "catalog", snapshotKey: "movies", sortDefaultsKey: "movies.sort", favoritesKind: "movie")
 
     static let series = CatalogKind(
         section: .series, allTitle: "Todas as séries", singular: "série", plural: "séries",
@@ -53,7 +56,16 @@ struct CatalogKind: Sendable {
         shelfTitle: "Atualizadas recentemente", addedVerb: "Atualizada",
         emptyCategory: "Nenhuma série nesta categoria", searchAllButton: "Buscar em todas as séries",
         loadFailedTitle: "Não foi possível carregar as séries", genericError: "Não foi possível carregar as séries.",
-        cachePrefix: "series", snapshotKey: "series", sortDefaultsKey: "series.sort")
+        cachePrefix: "series", snapshotKey: "series", sortDefaultsKey: "series.sort", favoritesKind: "series")
+
+    /// Canais ao vivo. Só textos e cache (`live-<sha>.json`): a tela usa `LiveCatalog`, não a grade.
+    static let live = CatalogKind(
+        section: .live, allTitle: "Todos os canais", singular: "canal", plural: "canais",
+        searchPrompt: "Buscar canal", symbol: "antenna.radiowaves.left.and.right", featuredEyebrow: "No ar",
+        shelfTitle: "Canais", addedVerb: "Adicionado",
+        emptyCategory: "Nenhum canal nesta categoria", searchAllButton: "Buscar em todos os canais",
+        loadFailedTitle: "Não foi possível carregar os canais", genericError: "Não foi possível carregar os canais.",
+        cachePrefix: "live", snapshotKey: "channels", sortDefaultsKey: "live.sort", favoritesKind: "live")
 
     func countText(_ count: Int) -> String {
         count == 1 ? "1 \(singular)" : "\(count.formatted()) \(plural)"

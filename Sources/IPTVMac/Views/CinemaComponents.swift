@@ -141,6 +141,8 @@ struct PosterShelf<Item: CatalogItem, MenuItems: View>: View {
     let movies: [Item]
     /// Progresso já em memória (mapa do `WatchStore`), nunca consulta ao banco por célula.
     var progress: (Item) -> WatchProgress? = { _ in nil }
+    /// Do Set em memória do catálogo (selo de favorito na capa).
+    var isFavorite: (Item) -> Bool = { _ in false }
     let onOpen: (Item) -> Void
     /// nil (séries): duplo clique também abre os detalhes.
     let onPlay: ((Item) -> Void)?
@@ -156,7 +158,7 @@ struct PosterShelf<Item: CatalogItem, MenuItems: View>: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(movies, id: \.shelfKey) { movie in
-                        PosterCell(movie: movie, progress: progress(movie))
+                        PosterCell(movie: movie, progress: progress(movie), isFavorite: isFavorite(movie))
                             .frame(width: 132)
                             // Duplo clique toca; o simples só abre os detalhes depois de descartar o duplo.
                             .gesture(TapGesture(count: 2).onEnded { (onPlay ?? onOpen)(movie) }
@@ -314,6 +316,20 @@ struct WatchedBadge: View {
             .background(Theme.tungsten.opacity(0.92), in: Circle())
             .padding(6)
             .accessibilityLabel("Visto")
+    }
+}
+
+/// Selo discreto de favorito na capa (filmes e séries): coração tungstênio sobre fundo escuro.
+/// Coração, não estrela: a estrela da capa já é a nota.
+struct FavoriteBadge: View {
+    var body: some View {
+        Image(systemName: "heart.fill")
+            .font(.system(size: 8.5, weight: .bold))
+            .foregroundStyle(Theme.tungsten)
+            .frame(width: 18, height: 18)
+            .background(.black.opacity(0.62), in: Circle())
+            .padding(6)
+            .accessibilityLabel("Favorito")
     }
 }
 

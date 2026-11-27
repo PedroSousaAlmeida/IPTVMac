@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tela principal (depois do login): seletor Filmes | Séries no topo da sidebar, lembrando a
+/// Tela principal (depois do login): seletor Filmes | Séries | TV ao vivo no topo da sidebar, lembrando a
 /// última escolha. O nome continua `MoviesView` porque é o que o `RootView` monta.
 struct MoviesView: View {
     let client: XtreamClient
@@ -35,16 +35,22 @@ final class Library {
     let seriesInfo: SeriesInfoStore
     /// Histórico da conta (continuar assistindo / já vi). Mesmo hash do cache: nunca a senha.
     let watch: WatchStore
+    /// TV ao vivo: canais (com favoritos e último canal, no SQLite da conta) e guia (EPG).
+    let live: LiveCatalog
+    let guide: EPGStore
     private var loads: [Task<Void, Never>] = []
 
     init(client: XtreamClient) {
         self.client = client
-        movies = MovieCatalog(client: client)
-        series = SeriesCatalog(client: client)
-        movieInfo = MovieInfoStore(client: client)
-        seriesInfo = SeriesInfoStore(client: client)
         watch = WatchStore(accountKey: CatalogCache.key(for: client.credentials))
         watch.reload()
+        // Favoritos de filmes e séries no mesmo SQLite da conta (kinds "movie" e "series").
+        movies = MovieCatalog(client: client, history: watch.history)
+        series = SeriesCatalog(client: client, history: watch.history)
+        movieInfo = MovieInfoStore(client: client)
+        seriesInfo = SeriesInfoStore(client: client)
+        live = LiveCatalog(client: client, history: watch.history)
+        guide = EPGStore(client: client)
     }
 
     /// Task própria (não a `.task` da View): trocar de seção no meio do download não cancela a
@@ -53,6 +59,7 @@ final class Library {
         switch section {
         case .movies: guard !movies.wasStarted else { return }; let c = movies; loads.append(Task { await c.start() })
         case .series: guard !series.wasStarted else { return }; let c = series; loads.append(Task { await c.start() })
+        case .live: guard !live.wasStarted else { return }; let c = live; loads.append(Task { await c.start() })
         }
     }
 
@@ -60,6 +67,7 @@ final class Library {
     func refreshStarted() {
         if movies.wasStarted { let c = movies; loads.append(Task { await c.refresh() }) }
         if series.wasStarted { let c = series; loads.append(Task { await c.refresh() }) }
+        if live.wasStarted { let c = live; loads.append(Task { await c.refresh() }) }
     }
 
     /// Conta encerrada (logout/troca): cancela as cargas e fecha os catálogos, para que nenhum
@@ -69,6 +77,8 @@ final class Library {
         loads = []
         movies.close()
         series.close()
+        live.close()
+        guide.cancelAll()
     }
 }
 
@@ -81,6 +91,8 @@ private struct LibraryBrowser: View {
     @AppStorage("library.section") private var section: LibrarySection = .movies
     /// O que está tocando por cima de sidebar e grade.
     @State private var playing: Playback?
+    /// Canal ao vivo tocando (player próprio, sem histórico).
+    @State private var tuned: LiveTune?
     @State private var iinaError: String?
 
     private var client: XtreamClient { library.client }
@@ -88,10 +100,10 @@ private struct LibraryBrowser: View {
     var body: some View {
         ZStack {
             browser
-                .allowsHitTesting(playing == nil)
-                .accessibilityHidden(playing != nil)
+                .allowsHitTesting(!isPlaying)
+                .accessibilityHidden(isPlaying)
                 // Desliga também os atalhos (⌘1, ⌘2, ⌘R) dos botões escondidos atrás do player.
-                .disabled(playing != nil)
+                .disabled(isPlaying)
 
             if let playing {
                 // Por cima de sidebar e grade, sem toolbar. Sair volta para detalhes ou grade.
@@ -102,8 +114,17 @@ private struct LibraryBrowser: View {
                     .id(playing.id)
                     .zIndex(1)
             }
+
+            if let tuned {
+                // Uma sessão (uma mpv) para todo o zapping; trocar de canal não recria a view.
+                LivePlayerView(tune: tuned, client: client, catalog: library.live, guide: library.guide) {
+                    self.tuned = nil
+                }
+                    .id(tuned.id)
+                    .zIndex(1)
+            }
         }
-        .toolbar(playing == nil ? .automatic : .hidden, for: .windowToolbar)
+        .toolbar(isPlaying ? .hidden : .automatic, for: .windowToolbar)
         .onChange(of: section, initial: true) { library.start(section) }
         .onChange(of: session.catalogRefreshRequest) { library.refreshStarted() }
         .onDisappear { library.cancelLoads() }
@@ -116,27 +137,49 @@ private struct LibraryBrowser: View {
         } message: { Text($0) }
     }
 
+    private var isPlaying: Bool { playing != nil || tuned != nil }
+
     @ViewBuilder
     private var browser: some View {
         switch section {
         case .movies:
             CatalogBrowser(catalog: library.movies, section: $section, watch: library.watch,
-                           isPlaying: playing != nil, onLogout: onLogout,
+                           isPlaying: isPlaying, onLogout: onLogout,
                            quickPlay: { movie, startAt in play(moviePlayback(movie, startAt: startAt)) }) { movie, _ in
                 let progress = library.watch.progress(for: WatchKey(kind: .movie, id: movie.id))
                 MovieDetailView(movie: movie, store: library.movieInfo, progress: progress,
                                 onPlay: { play(moviePlayback(movie, startAt: $0)) },
                                 onOpenInIINA: { openInIINA(client.streamURL(for: movie)) },
-                                onToggleWatched: { library.watch.setWatched(movie, !(progress?.watched ?? false)) })
+                                onToggleWatched: { library.watch.setWatched(movie, !(progress?.watched ?? false)) },
+                                isFavorite: library.movies.isFavorite(movie.id),
+                                onToggleFavorite: { library.movies.toggleFavorite(movie.id) })
             }
         case .series:
             CatalogBrowser(catalog: library.series, section: $section, watch: library.watch,
-                           isPlaying: playing != nil, onLogout: onLogout, quickPlay: nil) { series, resume in
+                           isPlaying: isPlaying, onLogout: onLogout, quickPlay: nil) { series, resume in
                 SeriesDetailView(series: series, store: library.seriesInfo, client: client,
                                  watch: library.watch, resume: resume,
                                  onPlay: { play($0) },
-                                 onOpenInIINA: { openInIINA($0) })
+                                 onOpenInIINA: { openInIINA($0) },
+                                 isFavorite: library.series.isFavorite(series.id),
+                                 onToggleFavorite: { library.series.toggleFavorite(series.id) })
             }
+        case .live:
+            LiveBrowser(catalog: library.live, epg: library.guide, section: $section,
+                        isPlaying: isPlaying, onLogout: onLogout) { channel, list in
+                playLive(channel, in: list)
+            }
+        }
+    }
+
+    /// Ao vivo: player próprio (sem histórico). "Sempre abrir no IINA" manda o .ts direto para lá.
+    private func playLive(_ channel: LiveChannel, in list: [LiveChannel]) {
+        guard !isPlaying else { return }
+        if PlayerPreferences.current.alwaysOpenInIINA {
+            library.live.lastChannelID = channel.id
+            openInIINA(client.liveStreamURL(for: channel, format: .ts))
+        } else {
+            tuned = LiveTune(channel: channel, channels: list)
         }
     }
 
@@ -149,7 +192,7 @@ private struct LibraryBrowser: View {
 
     private func play(_ playback: Playback) {
         // Enter/duplo clique repetido enquanto já toca não reinicia o player.
-        guard playing == nil else { return }
+        guard !isPlaying else { return }
         // Preferência "sempre abrir no IINA": não passa pelo player embutido, então não grava histórico.
         if PlayerPreferences.current.alwaysOpenInIINA {
             openInIINA(playback.url)
@@ -239,6 +282,8 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
         }
         .tint(Theme.tungsten)
         .task(id: newestSourceKey) { await computeNewest() }
+        // "Assistidos recentemente" vem do histórico (recarregado ao voltar do player).
+        .onChange(of: watch.recentIDs(for: Item.kind.section), initial: true) { _, ids in catalog.setRecent(ids) }
         // Trocar de categoria ou buscar volta para a grade.
         .onChange(of: catalog.scope) { closeDetail(select: false) }
         .onChange(of: catalog.query) { closeDetail(select: false) }
@@ -251,6 +296,12 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
             get: { catalog.scope },
             set: { catalog.scope = $0 ?? .all }
         )) {
+            SidebarRow(title: catalog.title(for: .favorites), symbol: "heart.fill",
+                       count: catalog.hasData ? catalog.favoritesCount : nil)
+                .tag(CatalogScope.favorites)
+            SidebarRow(title: catalog.title(for: .recent), symbol: "clock.arrow.circlepath",
+                       count: catalog.hasData ? catalog.recentCount : nil)
+                .tag(CatalogScope.recent)
             SidebarRow(title: Item.kind.allTitle, symbol: Item.kind.section == .movies ? "film.stack" : "tv",
                        count: catalog.hasData ? catalog.totalCount : nil)
                 .tag(CatalogScope.all)
@@ -266,35 +317,13 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { sectionPicker }
+        .safeAreaInset(edge: .top, spacing: 0) { SectionPicker(section: $section) }
         .navigationTitle("Categorias")
         .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
         .toolbar {
             SettingsButton()
             Button("Sair", systemImage: "rectangle.portrait.and.arrow.right", action: onLogout)
                 .help("Sair desta conta")
-        }
-    }
-
-    /// Navegação de topo: Filmes | Séries (⌘1 / ⌘2).
-    private var sectionPicker: some View {
-        Picker("Seção", selection: $section) {
-            ForEach(LibrarySection.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .background {
-            // Atalhos de teclado para as seções (botões invisíveis).
-            ZStack {
-                Button("Filmes") { section = .movies }.keyboardShortcut("1", modifiers: .command)
-                Button("Séries") { section = .series }.keyboardShortcut("2", modifiers: .command)
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
     }
 
@@ -316,7 +345,15 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                                       onRestart: { resume($0, restart: true) },
                                       onRemove: { watch.removeFromContinue($0) })
                         .padding(.top, 24)
-                        .padding(.bottom, showsMarquee ? 4 : 12)
+                        .padding(.bottom, showsMarquee || showsFavoriteShelf ? 4 : 12)
+                    }
+                    if showsFavoriteShelf {
+                        PosterShelf(title: "Seus favoritos", movies: catalog.favoriteShelf,
+                                    progress: { watch.badge(for: $0) }, isFavorite: { _ in true },
+                                    onOpen: { openDetail($0) }, onPlay: quickPlay == nil ? nil : { play($0) },
+                                    menu: { itemMenu($0) })
+                        .padding(.top, showsContinue ? 0 : 24)
+                        .padding(.bottom, showsMarquee ? 28 : 12)
                     }
                     if showsMarquee, let first = newest.first {
                         FeaturedHero(movie: first, onOpen: { openDetail(first) },
@@ -324,8 +361,9 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                         if newest.count > 4 {
                             PosterShelf(title: Item.kind.shelfTitle, movies: Array(newest.dropFirst()),
                                         progress: { watch.badge(for: $0) },
+                                        isFavorite: { catalog.isFavorite($0.id) },
                                         onOpen: { openDetail($0) }, onPlay: quickPlay == nil ? nil : { play($0) },
-                                        menu: { watchMenu($0) })
+                                        menu: { itemMenu($0) })
                             .padding(.bottom, 36)
                         }
                     }
@@ -339,7 +377,8 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                         ForEach(catalog.visible) { movie in
                             // Sem `.id()` aqui: o id do ForEach já serve ao scrollTo, e `.id` extra atrapalha o lazy.
                             PosterCell(movie: movie, isSelected: movie.id == selectedID,
-                                       progress: watch.badge(for: movie))
+                                       progress: watch.badge(for: movie),
+                                       isFavorite: catalog.isFavorite(movie.id))
                                 // Duplo clique toca; o simples abre os detalhes (depois de descartar o duplo).
                                 .gesture(TapGesture(count: 2).onEnded { play(movie) }
                                     .exclusively(before: TapGesture().onEnded { openDetail(movie) }))
@@ -351,7 +390,10 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                                 .contextMenu {
                                     Button("Ver detalhes") { openDetail(movie) }
                                     if quickPlay != nil { Button("Assistir") { play(movie) } }
-                                    watchMenu(movie)
+                                    itemMenu(movie)
+                                    if catalog.scope == .recent {
+                                        Button("Remover do histórico") { watch.removeFromRecent(movie) }
+                                    }
                                 }
                         }
                     }
@@ -438,6 +480,11 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
 
     // MARK: Continuar assistindo / já vi
 
+    /// "Seus favoritos" na vitrine, abaixo de "Continuar assistindo"; some se não houver favoritos.
+    private var showsFavoriteShelf: Bool {
+        catalog.scope == .all && catalog.query.isEmpty && !catalog.favoriteShelf.isEmpty
+    }
+
     /// Faixa só na vitrine (sem categoria nem busca) e se houver algo.
     private var showsContinue: Bool {
         catalog.scope == .all && catalog.query.isEmpty && !continueItems.isEmpty
@@ -469,6 +516,18 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
             openDetail(item, resume: ResumeRequest(episodeID: progress.key.id,
                                                    startAt: restart ? nil : progress.position))
         }
+    }
+
+    /// Menu de contexto comum da capa (grade e faixas): favoritos + visto / continuar assistindo.
+    @ViewBuilder
+    private func itemMenu(_ item: Item) -> some View {
+        Divider()
+        if catalog.isFavorite(item.id) {
+            Button("Remover dos favoritos") { catalog.toggleFavorite(item.id) }
+        } else {
+            Button("Adicionar aos favoritos") { catalog.toggleFavorite(item.id) }
+        }
+        watchMenu(item)
     }
 
     @ViewBuilder
@@ -566,6 +625,12 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
                             .buttonStyle(TungstenButtonStyle())
                     }
                 }
+            } else if catalog.scope == .favorites {
+                CinemaEmptyState(symbol: "heart", title: "Nenhum favorito ainda",
+                                 message: "Use o coração nos detalhes ou o menu da capa (clique com o botão direito) para guardar aqui.")
+            } else if catalog.scope == .recent {
+                CinemaEmptyState(symbol: "clock.arrow.circlepath", title: "Nada assistido ainda",
+                                 message: "O que você assistir aparece aqui, do mais recente para o mais antigo.")
             } else {
                 CinemaEmptyState(symbol: Item.kind.symbol, title: Item.kind.emptyCategory,
                                  message: "Escolha outra categoria na barra lateral.")
@@ -612,7 +677,10 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
             } label: {
                 Label("Ordenar: \(catalog.sort.title)", systemImage: "arrow.up.arrow.down")
             }
-            .help("Ordenar por \(catalog.sort.title.lowercased())")
+            // Assistidos recentemente segue a ordem do histórico.
+            .disabled(catalog.scope == .recent)
+            .help(catalog.scope == .recent ? "Em ordem do mais recente assistido"
+                                           : "Ordenar por \(catalog.sort.title.lowercased())")
         }
     }
 
@@ -631,7 +699,34 @@ struct ResumeRequest: Equatable {
 
 // MARK: - Sidebar
 
-private struct SidebarRow: View {
+/// Navegação de topo: Filmes | Séries | TV ao vivo (⌘1 / ⌘2 / ⌘3). A escolha fica no UserDefaults.
+struct SectionPicker: View {
+    @Binding var section: LibrarySection
+
+    var body: some View {
+        Picker("Seção", selection: $section) {
+            ForEach(LibrarySection.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background {
+            // Atalhos de teclado para as seções (botões invisíveis).
+            ZStack {
+                Button("Filmes") { section = .movies }.keyboardShortcut("1", modifiers: .command)
+                Button("Séries") { section = .series }.keyboardShortcut("2", modifiers: .command)
+                Button("TV ao vivo") { section = .live }.keyboardShortcut("3", modifiers: .command)
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+struct SidebarRow: View {
     let title: String
     let symbol: String
     let count: Int?
@@ -658,6 +753,8 @@ struct PosterCell<Item: CatalogItem>: View {
     var isSelected = false
     /// Do mapa em memória do `WatchStore` (nunca consulta ao banco por célula).
     var progress: WatchProgress?
+    /// Do Set em memória do catálogo (nunca consulta ao banco por célula).
+    var isFavorite = false
 
     @State private var image: NSImage?
     @State private var loadedURL: URL?
@@ -675,7 +772,12 @@ struct PosterCell<Item: CatalogItem>: View {
                               symbol: Item.kind.symbol)
                 }
                 .overlay(alignment: .topTrailing) { ratingBadge }
-                .overlay(alignment: .topLeading) { if progress?.watched == true { WatchedBadge() } }
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: -8) {
+                        if progress?.watched == true { WatchedBadge() }
+                        if isFavorite { FavoriteBadge() }
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if let progress, progress.isResumable { ProgressStrip(fraction: progress.fraction) }
                 }

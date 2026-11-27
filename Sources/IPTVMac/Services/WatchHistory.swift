@@ -104,6 +104,33 @@ actor WatchHistory {
             );
             """)
         Self.exec(handle, "CREATE INDEX IF NOT EXISTS progress_updated ON progress(updated_at DESC);")
+        // Favoritos e "último assistido" (hoje só canais ao vivo: kind "live"). Ficam no mesmo banco
+        // da conta: duas janelas (⌘N) escrevem sem uma apagar a outra, e não somem ao limpar o cache.
+        Self.exec(handle, """
+            CREATE TABLE IF NOT EXISTS favorites (
+                kind     TEXT NOT NULL,
+                id       INTEGER NOT NULL,
+                added_at REAL NOT NULL,
+                PRIMARY KEY (kind, id)
+            );
+            """)
+        Self.exec(handle, """
+            CREATE TABLE IF NOT EXISTS last_played (
+                kind       TEXT PRIMARY KEY,
+                id         INTEGER NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            """)
+        // "Remover do histórico" em Assistidos recentemente: esconde o item até ele ser tocado de novo
+        // (registro mais novo que `hidden_at`), sem apagar o progresso nem o "visto".
+        Self.exec(handle, """
+            CREATE TABLE IF NOT EXISTS recent_hidden (
+                kind      TEXT NOT NULL,
+                id        INTEGER NOT NULL,
+                hidden_at REAL NOT NULL,
+                PRIMARY KEY (kind, id)
+            );
+            """)
         db = handle
         return handle
     }
@@ -154,6 +181,41 @@ actor WatchHistory {
             .sorted(by: recentFirst)
     }
 
+    /// "Assistidos recentemente": o que foi tocado (em andamento ou já visto), mais recente primeiro.
+    /// Filmes: um por filme. Séries: um por série, o episódio mais recente dela (episódio sem série fica
+    /// de fora: não haveria o que abrir). Itens escondidos com `hideFromRecent` só voltam se tocados depois.
+    func recent(kind: WatchKind, limit: Int = WatchHistory.recentLimit) -> [WatchProgress] {
+        let limit = Int64(max(0, limit))
+        switch kind {
+        case .movie:
+            return query("""
+                SELECT \(Self.columns) FROM progress p
+                WHERE p.key LIKE 'movie:%' AND (p.watched = 1 OR p.position > 0)
+                  AND NOT EXISTS (SELECT 1 FROM recent_hidden h
+                                  WHERE h.kind = 'movie' AND h.id = CAST(substr(p.key, 7) AS INTEGER)
+                                    AND h.hidden_at >= p.updated_at)
+                ORDER BY p.updated_at DESC, p.key
+                LIMIT ?1;
+                """) { sqlite3_bind_int64($0, 1, limit) }
+        case .episode:
+            return query("""
+                SELECT \(Self.columns) FROM (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY updated_at DESC, key) AS rn
+                    FROM progress WHERE key LIKE 'episode:%' AND series_id IS NOT NULL
+                                    AND (watched = 1 OR position > 0)
+                ) p
+                WHERE p.rn = 1
+                  AND NOT EXISTS (SELECT 1 FROM recent_hidden h
+                                  WHERE h.kind = 'series' AND h.id = p.series_id AND h.hidden_at >= p.updated_at)
+                ORDER BY p.updated_at DESC, p.key
+                LIMIT ?1;
+                """) { sqlite3_bind_int64($0, 1, limit) }
+        }
+    }
+
+    /// Teto de "Assistidos recentemente" por tipo.
+    static let recentLimit = 200
+
     // MARK: - Escrita
 
     /// Chamado pelo player a cada poucos segundos e ao sair. Marca como visto sozinho perto do fim.
@@ -172,6 +234,12 @@ actor WatchHistory {
 
     /// "Marcar como visto / não visto" manual.
     func setWatched(_ key: WatchKey, _ watched: Bool, title: String, posterURL: URL?, seriesID: Int?) {
+        // "Não visto" com posição 0 não carrega progresso nenhum: apaga a linha. Regravar com
+        // `updated_at = agora` jogaria o item para o topo de "Assistidos recentemente".
+        guard watched else {
+            remove(key)
+            return
+        }
         var item = progress(for: key)
             ?? WatchProgress(key: key, title: title, posterURL: posterURL, seriesID: seriesID,
                              position: 0, duration: 0, watched: false, updatedAt: .now)
@@ -191,8 +259,78 @@ actor WatchHistory {
         run("DELETE FROM progress WHERE series_id = ?1 AND watched = 0;") { sqlite3_bind_int64($0, 1, Int64(seriesID)) }
     }
 
+    /// Tira de "Assistidos recentemente" sem apagar progresso nem "visto". `kind` "movie" (id do filme)
+    /// ou "series" (id da série), os mesmos da tabela `favorites`. Volta a aparecer se for tocado de novo.
+    func hideFromRecent(kind: String, id: Int) {
+        run("""
+            INSERT INTO recent_hidden (kind, id, hidden_at) VALUES (?1, ?2, ?3)
+            ON CONFLICT(kind, id) DO UPDATE SET hidden_at = excluded.hidden_at;
+            """) { stmt in
+            Self.bind(stmt, 1, kind)
+            sqlite3_bind_int64(stmt, 2, Int64(id))
+            // Um tico à frente: um registro gravado no mesmo instante não pode ficar de fora do "esconder".
+            sqlite3_bind_double(stmt, 3, Date.now.timeIntervalSince1970 + 0.001)
+        }
+    }
+
     func clear() {
         run("DELETE FROM progress;") { _ in }
+        run("DELETE FROM recent_hidden;") { _ in }
+    }
+
+    // MARK: - Favoritos e último assistido
+
+    func favoriteIDs(kind: String) -> Set<Int> {
+        guard let db = connection() else { return [] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM favorites WHERE kind = ?1;", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        Self.bind(stmt, 1, kind)
+        var ids = Set<Int>()
+        while sqlite3_step(stmt) == SQLITE_ROW { ids.insert(Int(sqlite3_column_int64(stmt, 0))) }
+        return ids
+    }
+
+    func setFavorite(kind: String, id: Int, _ favorite: Bool) {
+        if favorite {
+            run("INSERT OR IGNORE INTO favorites (kind, id, added_at) VALUES (?1, ?2, ?3);") { stmt in
+                Self.bind(stmt, 1, kind)
+                sqlite3_bind_int64(stmt, 2, Int64(id))
+                sqlite3_bind_double(stmt, 3, Date.now.timeIntervalSince1970)
+            }
+        } else {
+            run("DELETE FROM favorites WHERE kind = ?1 AND id = ?2;") { stmt in
+                Self.bind(stmt, 1, kind)
+                sqlite3_bind_int64(stmt, 2, Int64(id))
+            }
+        }
+    }
+
+    func lastPlayed(kind: String) -> Int? {
+        guard let db = connection() else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM last_played WHERE kind = ?1;", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        Self.bind(stmt, 1, kind)
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : nil
+    }
+
+    /// `id` nil apaga o registro.
+    func setLastPlayed(kind: String, id: Int?) {
+        guard let id else {
+            run("DELETE FROM last_played WHERE kind = ?1;") { Self.bind($0, 1, kind) }
+            return
+        }
+        run("""
+            INSERT INTO last_played (kind, id, updated_at) VALUES (?1, ?2, ?3)
+            ON CONFLICT(kind) DO UPDATE SET id = excluded.id, updated_at = excluded.updated_at;
+            """) { stmt in
+            Self.bind(stmt, 1, kind)
+            sqlite3_bind_int64(stmt, 2, Int64(id))
+            sqlite3_bind_double(stmt, 3, Date.now.timeIntervalSince1970)
+        }
     }
 
     // MARK: - SQLite

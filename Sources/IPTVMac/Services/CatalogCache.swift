@@ -50,7 +50,7 @@ struct CatalogSnapshot<Item: CatalogItem>: Codable, Sendable {
 }
 
 /// Cache em disco do catálogo: `~/Library/Application Support/IPTVMac/<prefixo>-<hash>.json`.
-/// Prefixos: `catalog-` (filmes) e `series-` (séries).
+/// Prefixos: `catalog-` (filmes), `series-` (séries) e `live-` (canais).
 ///
 /// O nome do arquivo é um SHA-256 de servidor + usuário: nada de senha (nem usuário em claro)
 /// no caminho. O conteúdo só tem dados públicos do catálogo (sem URL de stream, sem credenciais).
@@ -95,9 +95,9 @@ enum CatalogCache {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Apaga os caches de filmes e de séries da conta (ex.: no logout).
+    /// Apaga os caches de filmes, séries e canais da conta (ex.: no logout).
     static func deleteAll(for credentials: Credentials, in directory: URL? = nil) {
-        for kind in [CatalogKind.movies, .series] {
+        for kind in [CatalogKind.movies, .series, .live] {
             delete(at: fileURL(for: credentials, kind: kind, in: directory))
         }
     }

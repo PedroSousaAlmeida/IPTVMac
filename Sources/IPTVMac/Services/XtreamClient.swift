@@ -76,6 +76,37 @@ struct XtreamClient: Sendable {
             .appending(component: "\(episode.id).\(ext)")
     }
 
+    // MARK: TV ao vivo
+
+    func liveCategories() async throws -> [VODCategory] {
+        let list: LossyArray<VODCategory> = try await get(action: "get_live_categories")
+        return list.elements
+    }
+
+    /// Lista completa de canais (uma requisição; filtro de categoria é local). Pode ter milhares de itens.
+    func liveStreams() async throws -> [LiveChannel] {
+        let list: LossyArray<LiveChannel> = try await get(action: "get_live_streams")
+        return list.elements
+    }
+
+    /// Guia curto de um canal (agora + próximos). Título/descrição já decodificados do base64.
+    func shortEPG(streamID: Int, limit: Int = 4) async throws -> [EPGProgram] {
+        let response: ShortEPGResponse = try await get(action: "get_short_epg", extra: [
+            .init(name: "stream_id", value: String(streamID)),
+            .init(name: "limit", value: String(min(max(limit, 1), 50))),
+        ])
+        return response.programs
+    }
+
+    /// URL do canal: {server}/live/{user}/{pass}/{stream_id}.ts (ou .m3u8).
+    func liveStreamURL(for channel: LiveChannel, format: LiveFormat = .ts) -> URL {
+        credentials.server
+            .appending(component: "live")
+            .appending(component: credentials.username)
+            .appending(component: credentials.password)
+            .appending(component: "\(channel.id).\(format.rawValue)")
+    }
+
     /// Valida login. Retorna erro se o servidor recusar.
     func authenticate() async throws {
         struct Auth: Decodable { struct Info: Decodable { let auth: Int? }; let user_info: Info? }

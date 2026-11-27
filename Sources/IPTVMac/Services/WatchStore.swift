@@ -24,6 +24,9 @@ final class WatchStore {
     private(set) var continueWatching: [WatchProgress] = []
     /// Episódio mais recente com progresso, por série (barrinha na capa da série).
     private(set) var latestBySeries: [Int: WatchProgress] = [:]
+    /// "Assistidos recentemente" (consulta própria no SQLite): filmes, e um episódio por série.
+    private(set) var recentMovies: [WatchProgress] = []
+    private(set) var recentSeries: [WatchProgress] = []
 
     @ObservationIgnored let history: WatchHistory
     /// Escritas em fila: o `reload` espera a última, para nunca ler antes de gravar.
@@ -47,12 +50,28 @@ final class WatchStore {
             guard var latest = latestBySeries[item.id], latest.isResumable else { return nil }
             latest.watched = false
             return latest
+        case .live:
+            return nil // ao vivo não entra no histórico
         }
     }
 
     func continueItems(for section: LibrarySection) -> [WatchProgress] {
-        let kind: WatchKind = section == .movies ? .movie : .episode
+        let kind: WatchKind
+        switch section {
+        case .movies: kind = .movie
+        case .series: kind = .episode
+        case .live: return []
+        }
         return continueWatching.filter { $0.key.kind == kind }
+    }
+
+    /// Ids do catálogo em "Assistidos recentemente", mais recente primeiro (filme: o filme; série: a série).
+    func recentIDs(for section: LibrarySection) -> [Int] {
+        switch section {
+        case .movies: recentMovies.map(\.key.id)
+        case .series: recentSeries.compactMap(\.seriesID)
+        case .live: []
+        }
     }
 
     // MARK: Escrita (no actor, em fila)
@@ -95,6 +114,19 @@ final class WatchStore {
         reload()
     }
 
+    /// Tira de "Assistidos recentemente" (filme pelo id, série pelo id da série) sem apagar o progresso.
+    func removeFromRecent<Item: CatalogItem>(_ item: Item) {
+        // Some da lista na hora; o banco confirma no `reload`.
+        switch Item.kind.section {
+        case .movies: recentMovies.removeAll { $0.key == WatchKey(kind: .movie, id: item.id) }
+        case .series: recentSeries.removeAll { $0.seriesID == item.id }
+        case .live: return
+        }
+        let history = history, kind = Item.kind.favoritesKind, id = item.id
+        enqueue { await history.hideFromRecent(kind: kind, id: id) }
+        reload()
+    }
+
     /// Recarrega o mapa e a faixa (depois das escritas pendentes).
     func reload() {
         reloadTask?.cancel()
@@ -102,6 +134,8 @@ final class WatchStore {
         reloadTask = Task { [weak self] in
             await pending?.value
             let all = await history.all()
+            let recentMovies = await history.recent(kind: .movie)
+            let recentSeries = await history.recent(kind: .episode)
             // Calculado do mesmo `all`: filmes e séries com limite próprio, e a série segue a
             // mesma regra de `latestBySeries` (nunca mostra um episódio velho atrás de um visto).
             let next = WatchHistory.continueWatching(from: all)
@@ -115,6 +149,8 @@ final class WatchStore {
                 latest[series] = p
             }
             self.latestBySeries = latest
+            if self.recentMovies != recentMovies { self.recentMovies = recentMovies }
+            if self.recentSeries != recentSeries { self.recentSeries = recentSeries }
         }
     }
 

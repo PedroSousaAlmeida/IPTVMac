@@ -12,6 +12,8 @@ struct MovieDetailView: View {
     let onPlay: (Double?) -> Void
     let onOpenInIINA: () -> Void
     var onToggleWatched: () -> Void = {}
+    var isFavorite = false
+    var onToggleFavorite: () -> Void = {}
 
     private enum Load: Equatable {
         case loading
@@ -157,6 +159,7 @@ struct MovieDetailView: View {
             }
 
             WatchedToggleButton(watched: progress?.watched == true, action: onToggleWatched)
+            FavoriteToggleButton(isFavorite: isFavorite, action: onToggleFavorite)
         }
     }
 
@@ -353,6 +356,25 @@ struct WatchedPill: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(Theme.tungsten, in: Capsule())
+    }
+}
+
+/// Botão quadrado "adicionar / remover dos favoritos" (detalhes de filme e de série).
+struct FavoriteToggleButton: View {
+    let isFavorite: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                .font(.system(size: 15))
+                .foregroundStyle(isFavorite ? Theme.tungsten : Theme.screen.opacity(0.9))
+                .frame(width: 20)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(OutlineButtonStyle())
+        .help(isFavorite ? "Remover dos favoritos" : "Adicionar aos favoritos")
+        .accessibilityLabel(isFavorite ? "Remover dos favoritos" : "Adicionar aos favoritos")
     }
 }
 
