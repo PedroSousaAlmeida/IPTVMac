@@ -167,4 +167,58 @@ describe('UserDataStore', () => {
     await Promise.all([first, second]);
     expect(store.getSnapshot()).toMatchObject({ accountKey: 'b', favorites: { movie: [2] } });
   });
+
+  it('troca de conta limpa o estado na hora, antes de gravar a anterior', async () => {
+    const kv = createMemoryStore();
+    const store = new UserDataStore(kv, { saveDelayMs: 1000 });
+    await store.setAccount('a');
+    store.toggleFavorite('movie', 1);
+    const switching = store.setAccount('b');
+    // Síncrono: a tela da lista B não vê os favoritos de A e o que fizer vai para B.
+    expect(store.getSnapshot()).toMatchObject({
+      accountKey: 'b',
+      loaded: false,
+      favorites: { movie: [] },
+    });
+    store.toggleFavorite('movie', 2);
+    await switching;
+    await store.flush();
+    expect(kv.data.get('user:a')).toMatchObject({ favorites: { movie: [1] } });
+    expect(kv.data.get('user:b')).toMatchObject({ favorites: { movie: [2] } });
+  });
+
+  it('A → B → A rápido não carrega os dados de B na conta A', async () => {
+    const kv = createMemoryStore();
+    await kv.set('user:a', { v: 1, favorites: { movie: [1] } });
+    await kv.set('user:b', { v: 1, favorites: { movie: [2] } });
+    const store = new UserDataStore(kv, { saveDelayMs: 1000 });
+    await store.setAccount('a');
+    store.toggleFavorite('movie', 3); // save pendente de A
+    const toB = store.setAccount('b');
+    const backToA = store.setAccount('a');
+    await Promise.all([toB, backToA]);
+    expect(store.getSnapshot()).toMatchObject({ accountKey: 'a', favorites: { movie: [3, 1] } });
+  });
+
+  it('apagar a conta depois de uma gravação em voo não recria o histórico', async () => {
+    const mem = createMemoryStore();
+    let releaseSet: (() => void) | undefined;
+    const slow: KeyValueStore = {
+      get: (key) => mem.get(key),
+      set: (key, value) =>
+        new Promise<void>((resolve) => {
+          releaseSet = () => void mem.set(key, value).then(resolve);
+        }),
+      del: (key) => mem.del(key),
+    };
+    const store = new UserDataStore(slow, { saveDelayMs: 1000 });
+    await store.setAccount('a');
+    store.toggleFavorite('movie', 1);
+    const switching = store.setAccount('b'); // grava A (fica em voo)
+    const deleting = store.deleteAccount('a');
+    await Promise.resolve();
+    releaseSet?.();
+    await Promise.all([switching, deleting]);
+    expect(mem.data.has('user:a')).toBe(false);
+  });
 });

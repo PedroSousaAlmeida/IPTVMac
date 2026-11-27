@@ -21,8 +21,11 @@ type Dialog =
 
 const ROW_HEIGHT = 112;
 const ROW_GAP = 16;
-/** Linhas visíveis (o resto rola com transform, sem reflow). */
-const VISIBLE_ROWS = 6;
+/**
+ * Linhas visíveis (o resto rola com transform, sem reflow). 5 x 128 = 640 px cabem nos ~712 px
+ * entre o cabeçalho e as dicas, e nos ~656 px quando o "Removendo…" aparece; 6 cortavam a última.
+ */
+const VISIBLE_ROWS = 5;
 
 /**
  * Minhas listas: cada conta Xtream com nome e host (nunca a senha). OK troca, amarelo renomeia,
@@ -130,6 +133,7 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
       <div
         style={{
           height: VISIBLE_ROWS * (ROW_HEIGHT + ROW_GAP),
+          flexShrink: 0,
           overflow: 'hidden',
           width: 1200,
         }}

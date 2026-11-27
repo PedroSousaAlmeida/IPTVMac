@@ -204,15 +204,14 @@ describe('várias listas (sessão + dados)', () => {
     expect(saved).toEqual([]);
   });
 
-  it('sem listas, usa a conta do .env.local como primeira lista', () => {
+  it('primeira abertura sem listas: usa a conta do .env.local, sem gravar nada pela sessão', () => {
     const saved: AccountsFile[] = [];
     const data = createAppData(createMemoryStore(), {
-      load: () => EMPTY_ACCOUNTS,
       save: (f) => saved.push(f),
       env: () => A,
       now: () => 1,
     });
     expect(data.session.getSnapshot().activeList?.id).toBe(idA);
-    expect(saved).toHaveLength(1);
+    expect(saved).toHaveLength(0);
   });
 });

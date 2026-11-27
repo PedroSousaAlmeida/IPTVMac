@@ -53,11 +53,14 @@ export function createIdbStore(dbName = 'iptv-tv', storeName = 'kv'): KeyValueSt
       }
     },
     async del(key) {
-      await fallback.del(key);
+      // O IndexedDB executa as transações na ordem em que são criadas: chamar o `del` dele antes
+      // de qualquer `await` garante que um `set` pedido antes nunca termine depois dele.
       const s = idb();
-      if (!s) return;
+      const pending = s ? del(key, s) : undefined;
+      await fallback.del(key);
+      if (!pending) return;
       try {
-        await del(key, s);
+        await pending;
       } catch {
         // nada a fazer
       }

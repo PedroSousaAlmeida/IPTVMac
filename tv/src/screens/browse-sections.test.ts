@@ -83,3 +83,11 @@ describe('sidebarIndexOf', () => {
     expect(entries[sidebarIndexOf(entries, 'recent')]?.id).toBe('all');
   });
 });
+
+describe('indexById', () => {
+  it('um índice por catálogo: o mesmo array não é percorrido de novo', () => {
+    const items = [{ id: 1 }, { id: 2 }];
+    expect(indexById(items)).toBe(indexById(items));
+    expect(indexById([...items])).not.toBe(indexById(items));
+  });
+});

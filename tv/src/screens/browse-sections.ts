@@ -85,11 +85,7 @@ export function resolveIds<T extends { id: number }>(
   return out;
 }
 
-export function indexById<T extends { id: number }>(items: readonly T[]): Map<number, T> {
-  const map = new Map<number, T>();
-  for (const item of items) map.set(item.id, item);
-  return map;
-}
+export { indexById } from '../data/index-by-id';
 
 /** Procura o canal pelo número digitado; sem número exato, o primeiro que começa com ele. */
 export function findChannelByNumber(

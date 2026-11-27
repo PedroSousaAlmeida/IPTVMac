@@ -69,3 +69,11 @@ describe('fieldsFromLink', () => {
     expect(fieldsFromLink({ link: M3U, username: 'x', password: '' }).username).toBe('x');
   });
 });
+
+describe('maskLink (campo e teclado na tela)', () => {
+  it('esconde a senha enquanto ela é digitada, letra a letra', () => {
+    const typing = 'http://srv.example.test/get.php?username=u&password=se';
+    expect(maskLink(typing)).toBe('http://srv.example.test/get.php?username=u&password=•••');
+    expect(maskLink(`${typing}gredo&type=m3u`)).not.toContain('segredo');
+  });
+});

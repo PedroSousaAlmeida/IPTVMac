@@ -35,4 +35,26 @@ describe('DetailsStore', () => {
     expect(c.peek(2)).toBeUndefined();
     expect(c.peek(1)).toBe('a');
   });
+
+  it('trocar de conta cancela os pedidos em andamento', async () => {
+    const signals: AbortSignal[] = [];
+    const fetchFn: FetchFn = (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal) signals.push(signal);
+        signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    const store = new DetailsStore();
+    store.setClient(new XtreamClient(creds, { fetchFn, dev: false }));
+    const movie = store.getMovieInfo(1);
+    const series = store.getSeriesInfo(2);
+    await Promise.resolve();
+    store.setClient(null);
+    await expect(movie).rejects.toThrow();
+    await expect(series).rejects.toThrow();
+    expect(signals.length).toBe(2);
+    expect(signals.every((s) => s.aborted)).toBe(true);
+  });
 });

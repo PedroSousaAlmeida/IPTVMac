@@ -146,4 +146,68 @@ describe('listas guardadas', () => {
     expect(loadAccountsFile(s, 3)).toEqual(EMPTY_ACCOUNTS);
     expect(saveAccountsFile(file, memoryStorage({ on: true }))).toBe(false);
   });
+
+  it('conta do build: entra só na 1ª abertura e a senha nunca vai para o armazenamento', () => {
+    const s = memoryStorage();
+    const first = loadAccountsFile(s, 1, A);
+    expect(first.activeId).toBe(accountKey(A));
+    expect(first.accounts[0]).toMatchObject({ password: 'pa', fromBuild: true });
+    const raw = s.getItem(ACCOUNTS_KEY) ?? '';
+    expect(raw).not.toContain('"pa"');
+    expect(raw).not.toContain('password');
+
+    // Reabrir: a senha volta do build; renomear continua sem gravar a senha.
+    const again = loadAccountsFile(s, 2, A);
+    expect(again).toEqual(first);
+    expect(saveAccountsFile(renameAccount(again, accountKey(A), 'Minha'), s)).toBe(true);
+    expect(s.getItem(ACCOUNTS_KEY)).not.toContain('password');
+    expect(loadAccountsFile(s, 3, A).accounts[0]).toMatchObject({ name: 'Minha', password: 'pa' });
+
+    // Build sem essa conta: a entrada sem senha não serve e some.
+    expect(loadAccountsFile(s, 4, null).accounts).toEqual([]);
+
+    // Removida pelo usuário: não volta na próxima abertura.
+    saveAccountsFile(removeAccount(again, accountKey(A)), s);
+    expect(loadAccountsFile(s, 5, A)).toEqual(EMPTY_ACCOUNTS);
+  });
+
+  it('lista gravada com a mesma senha do build vira "do build" e perde a senha gravada', () => {
+    const s = memoryStorage();
+    expect(saveAccountsFile(upsertAccount(EMPTY_ACCOUNTS, A, undefined, 1).file, s)).toBe(true);
+    expect(s.getItem(ACCOUNTS_KEY)).toContain('"pa"');
+    const file = loadAccountsFile(s, 2, A);
+    expect(file.accounts[0]?.fromBuild).toBe(true);
+    saveAccountsFile(file, s);
+    expect(s.getItem(ACCOUNTS_KEY)).not.toContain('"pa"');
+    // Senha diferente da do build: é uma lista comum, fica como está.
+    const other = memoryStorage();
+    saveAccountsFile(
+      upsertAccount(EMPTY_ACCOUNTS, { ...A, password: 'outra' }, undefined, 1).file,
+      other,
+    );
+    expect(loadAccountsFile(other, 2, A).accounts[0]?.fromBuild).toBeUndefined();
+  });
+
+  it('conta antiga não fica órfã: sai na primeira gravação que der certo', () => {
+    const full = { on: false };
+    const s = memoryStorage(full);
+    s.setItem(LEGACY_KEY, JSON.stringify(A));
+    full.on = true;
+    const file = loadAccountsFile(s, 1);
+    full.on = false;
+    // Removeu a lista migrada antes de qualquer gravação dar certo.
+    expect(saveAccountsFile(removeAccount(file, accountKey(A)), s)).toBe(true);
+    expect(s.getItem(LEGACY_KEY)).toBeNull();
+  });
+
+  it('conta antiga junto de listas novas: entra sem trocar a ativa e a chave antiga sai', () => {
+    const s = memoryStorage();
+    const { file } = upsertAccount(EMPTY_ACCOUNTS, B, 'Casa', 1);
+    saveAccountsFile(file, s);
+    s.setItem(LEGACY_KEY, JSON.stringify(A));
+    const loaded = loadAccountsFile(s, 2);
+    expect(loaded.activeId).toBe(accountKey(B));
+    expect(loaded.accounts.map((a) => a.id).sort()).toEqual([accountKey(A), accountKey(B)].sort());
+    expect(s.getItem(LEGACY_KEY)).toBeNull();
+  });
 });

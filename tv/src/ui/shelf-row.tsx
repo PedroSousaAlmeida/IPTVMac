@@ -19,10 +19,11 @@ interface ShelfRowProps {
 
 /** Coluna onde o foco "estaciona" enquanto a fileira anda (a anterior fica à vista). */
 const ANCHOR = 1;
-const OVERSCAN = 2;
+/** Um cartão fora da tela de cada lado basta para o passo de uma capa (cada capa custa RAM). */
+const OVERSCAN = 1;
 
 /**
- * Fileira horizontal virtual: só os cartões visíveis (+2 de cada lado) estão no DOM e a faixa
+ * Fileira horizontal virtual: só os cartões visíveis (+1 de cada lado) estão no DOM e a faixa
  * anda com `transform` (GPU), seguindo o foco. Mesma conta da grade, sem medir o DOM.
  */
 export function ShelfRow({

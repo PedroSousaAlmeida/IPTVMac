@@ -221,6 +221,7 @@ export function LoginScreen({ initial, mode = 'first', onLogin, onExit }: LoginS
           label={LABELS[editing]}
           value={fields[editing]}
           secret={editing === 'password'}
+          display={editing === 'link' ? maskLink : undefined}
           placeholder={PLACEHOLDERS[editing]}
           onChange={(value) => {
             setError(null);

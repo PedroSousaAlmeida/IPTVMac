@@ -108,6 +108,17 @@ export function imageUrl(value: unknown, tmdbSize = 'w780'): string | undefined 
   return absoluteHttp(s);
 }
 
+const TMDB_SIZED = /^(https?:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+)(\/)/i;
+
+/**
+ * Capa do TMDB no tamanho da célula (200x300, ~220x330 com o foco): `w342`. Vale também para URL
+ * absoluta que o servidor mandou como `/original/` ou `w780` (decodificada, pesaria até 10x mais na
+ * RAM da TV). Outras URLs voltam iguais.
+ */
+export function posterSized(url: string | undefined): string | undefined {
+  return url?.replace(TMDB_SIZED, '$1w342$2');
+}
+
 /** Logo de canal: só http(s) absoluto. */
 export function httpUrl(value: unknown): string | undefined {
   const s = text(value);

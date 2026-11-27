@@ -49,13 +49,19 @@ export function Backdrop({ src, shade = 'detail' }: BackdropProps) {
     if (phase !== 'out') return undefined;
     const timer = window.setTimeout(() => {
       const next = latest.current;
+      if (next && next === shown) {
+        // Voltou para a mesma imagem durante o esmaecer: o <img> não remonta e o onLoad não
+        // dispara de novo; só reaparece.
+        setPhase('in');
+        return;
+      }
       setShown(next);
       setPhase(next ? 'loading' : 'empty');
     }, BACKDROP_FADE_MS);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [phase]);
+  }, [phase, shown]);
 
   return (
     <div className="tv-backdrop">

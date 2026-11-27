@@ -41,7 +41,10 @@ export interface SessionDeps {
   load?: () => AccountsFile;
   /** Grava as listas (padrão: localStorage). */
   save?: (file: AccountsFile) => void;
-  /** Conta do `.env.local` usada quando não há nenhuma lista (padrão: import.meta.env). */
+  /**
+   * Conta do `.env.local` (padrão: import.meta.env), passada ao `load` padrão: entra como lista na
+   * 1ª abertura e a senha dela nunca é gravada.
+   */
   env?: () => Credentials | null;
   now?: () => number;
   clientOptions?: ClientOptions;
@@ -69,16 +72,10 @@ export class SessionStore extends Observable<SessionState> {
 
   constructor(deps: SessionDeps = {}) {
     const now = deps.now ?? Date.now;
-    let file = (deps.load ?? (() => loadAccountsFile(undefined, now())))();
-    let seeded = false;
-    if (file.accounts.length === 0) {
-      // Conta do build (uso pessoal): entra como primeira lista.
-      const env = (deps.env ?? (() => envCredentials()))();
-      if (env) {
-        file = upsertAccount(file, env, undefined, now()).file;
-        seeded = true;
-      }
-    } else if (!file.activeId) {
+    // A conta do build (uso pessoal) entra como lista só na 1ª abertura e sem senha gravada.
+    const build = (deps.env ?? (() => envCredentials()))();
+    let file = (deps.load ?? (() => loadAccountsFile(undefined, now(), build)))();
+    if (!file.activeId) {
       // Sem ativa gravada (ex.: removeram a ativa noutra versão): abre na mais recente.
       const first = file.accounts[0];
       if (first) file = { ...file, activeId: first.id };
@@ -87,7 +84,6 @@ export class SessionStore extends Observable<SessionState> {
     this.deps = deps;
     this.now = now;
     this.file = file;
-    if (seeded) this.persist();
   }
 
   private static stateFor(

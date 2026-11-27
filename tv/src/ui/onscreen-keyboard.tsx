@@ -16,6 +16,11 @@ interface OnscreenKeyboardProps {
   value: string;
   /** Senha: mostra pontos (o texto nunca vai para log nem para outro lugar da tela). */
   secret?: boolean;
+  /**
+   * Texto mostrado no lugar do valor (ex.: link com `password=` mascarado). Só muda a tela: o
+   * valor editado continua o real.
+   */
+  display?: ((value: string) => string) | undefined;
   placeholder?: string;
   /** A cada tecla (a busca filtra enquanto digita). */
   onChange: (value: string) => void;
@@ -35,6 +40,7 @@ export function OnscreenKeyboard({
   label,
   value,
   secret = false,
+  display,
   placeholder,
   onChange,
   onClose,
@@ -111,7 +117,7 @@ export function OnscreenKeyboard({
     }
   });
 
-  const shown = secret ? '•'.repeat(value.length) : value;
+  const shown = secret ? '•'.repeat(value.length) : display ? display(value) : value;
 
   return (
     <div className="tv-keyboard-backdrop">

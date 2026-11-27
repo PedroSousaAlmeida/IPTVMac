@@ -3,6 +3,7 @@ import {
   flexInt,
   flexNumber,
   imageUrl,
+  posterSized,
   safeExt,
   secondsFromDuration,
   text,
@@ -77,5 +78,18 @@ describe('flex', () => {
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
     );
     expect(trailerUrl('https://evil.test/watch?v=dQw4w9WgXcQ')).toBeUndefined();
+  });
+
+  it('capa do TMDB no tamanho da célula; outras URLs iguais', () => {
+    expect(posterSized('https://image.tmdb.org/t/p/w780/abc.jpg')).toBe(
+      'https://image.tmdb.org/t/p/w342/abc.jpg',
+    );
+    expect(posterSized('http://image.tmdb.org/t/p/original/abc.jpg')).toBe(
+      'http://image.tmdb.org/t/p/w342/abc.jpg',
+    );
+    expect(posterSized('http://srv.example.test/t/p/original/abc.jpg')).toBe(
+      'http://srv.example.test/t/p/original/abc.jpg',
+    );
+    expect(posterSized(undefined)).toBeUndefined();
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { AccountInfo, Credentials, MediaKind, Movie, Series } from '../api/types';
 import { appData } from './app-data';
 import type { CatalogItemOf, CatalogState } from './catalog-store';
+import { indexById } from './index-by-id';
 import type { AccountSummary } from './session-store';
 import {
   progressKey,
@@ -12,6 +13,7 @@ import {
   type Progress,
   type ProgressKind,
   type ShelfKind,
+  type UserData,
 } from './user-data-store';
 
 export interface UseSession {
@@ -96,17 +98,20 @@ export interface ShelfEntry<T> {
 
 type ShelfItem<K extends ShelfKind> = K extends 'movie' ? Movie : Series;
 
-function useShelf<K extends ShelfKind>(
-  kind: K,
-  select: typeof selectContinueWatching,
-): ShelfEntry<ShelfItem<K>>[] {
+type ShelfSelect = (
+  data: Pick<UserData, 'progress' | 'hidden'>,
+  kind: ShelfKind,
+) => readonly Progress[];
+
+function useShelf<K extends ShelfKind>(kind: K, select: ShelfSelect): ShelfEntry<ShelfItem<K>>[] {
   const data = useUserData();
   const catalog = useCatalog(kind);
+  // Só progresso e "escondidos" mexem nas fileiras: favoritar ou trocar de canal não refaz nada.
+  const { progress, hidden } = data;
   return useMemo(() => {
-    const byId = new Map<number, ShelfItem<K>>();
-    for (const item of catalog.items as readonly ShelfItem<K>[]) byId.set(item.id, item);
+    const byId = indexById(catalog.items as readonly ShelfItem<K>[]);
     const out: ShelfEntry<ShelfItem<K>>[] = [];
-    for (const p of select(data, kind)) {
+    for (const p of select({ progress, hidden }, kind)) {
       const itemId = kind === 'movie' ? p.id : p.seriesId;
       const item = itemId === undefined ? undefined : byId.get(itemId);
       // Fora do catálogo (removido do servidor): não aparece.
@@ -114,7 +119,7 @@ function useShelf<K extends ShelfKind>(
       out.push(kind === 'movie' ? { item, progress: p } : { item, progress: p, episodeId: p.id });
     }
     return out;
-  }, [data, catalog.items, kind, select]);
+  }, [progress, hidden, catalog.items, kind, select]);
 }
 
 /** Começados e não terminados; série = um item (episódio mais recente). */
@@ -123,7 +128,7 @@ export function useContinueWatching<K extends ShelfKind>(kind: K): ShelfEntry<Sh
 }
 
 /** Referência estável: uma arrow criada no render invalidaria o memo de `useShelf` a cada tecla. */
-const selectRecentDefault: typeof selectContinueWatching = (d, k) => selectRecent(d, k);
+const selectRecentDefault: ShelfSelect = (d, k) => selectRecent(d, k);
 
 /** Assistidos recentemente (inclui vistos), mais recente primeiro. */
 export function useRecent<K extends ShelfKind>(kind: K): ShelfEntry<ShelfItem<K>>[] {

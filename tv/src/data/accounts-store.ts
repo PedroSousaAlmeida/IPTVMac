@@ -28,6 +28,11 @@ export interface SavedAccount extends Credentials {
   addedAt: number;
   /** ms da última vez que foi aberta (ordem da tela e "abrir na última"). */
   lastUsedAt: number;
+  /**
+   * Conta do `tv/.env.local` (build pessoal): a senha NUNCA é gravada no `localStorage`; vem do
+   * build a cada abertura. Fazer login de novo com ela pela tela a torna uma lista comum.
+   */
+  fromBuild?: true;
 }
 
 export interface AccountsFile {
@@ -70,19 +75,56 @@ function readAccount(value: unknown): SavedAccount | null {
   };
 }
 
+/**
+ * Entrada da conta do build, gravada sem senha: só vale se o build atual ainda tem essa conta
+ * (mesmo servidor + usuário); a senha vem dele.
+ */
+function readBuildAccount(value: unknown, build: Credentials | null): SavedAccount | null {
+  if (!build || !isRecord(value)) return null;
+  const v = value;
+  if (typeof v.server !== 'string' || typeof v.username !== 'string') return null;
+  const creds = normalizeCredentials(build);
+  const id = accountKey(creds);
+  if (accountKey({ server: v.server, username: v.username.trim() }) !== id) return null;
+  const addedAt = finite(v.addedAt) ? v.addedAt : 0;
+  return {
+    ...creds,
+    id,
+    name: cleanName(typeof v.name === 'string' ? v.name : undefined, creds.server),
+    addedAt,
+    lastUsedAt: finite(v.lastUsedAt) ? v.lastUsedAt : addedAt,
+    fromBuild: true,
+  };
+}
+
 function byRecent(a: SavedAccount, b: SavedAccount): number {
   return b.lastUsedAt - a.lastUsedAt;
 }
 
-/** Lê o arquivo sem confiar no formato: descarta entradas ruins e ids repetidos. */
-export function readAccountsFile(value: unknown): AccountsFile {
+/**
+ * Lê o arquivo sem confiar no formato: descarta entradas ruins e ids repetidos. `build`: conta do
+ * `.env.local`, que completa a entrada gravada sem senha. Uma entrada antiga com a mesma conta e a
+ * mesma senha do build vira "do build" (a senha sai do armazenamento na próxima gravação).
+ */
+export function readAccountsFile(value: unknown, build: Credentials | null = null): AccountsFile {
   if (!isRecord(value) || value.v !== FILE_VERSION || !Array.isArray(value.accounts)) {
     return EMPTY_ACCOUNTS;
   }
+  const buildCreds = build ? normalizeCredentials(build) : null;
   const seen = new Set<string>();
   const accounts: SavedAccount[] = [];
   for (const raw of value.accounts as unknown[]) {
-    const account = readAccount(raw);
+    let account =
+      isRecord(raw) && raw.fromBuild === true ? readBuildAccount(raw, build) : readAccount(raw);
+    if (
+      account &&
+      !account.fromBuild &&
+      buildCreds &&
+      account.id === accountKey(buildCreds) &&
+      account.password === buildCreds.password
+    ) {
+      account = { ...account, fromBuild: true };
+    }
     if (!account || seen.has(account.id)) continue;
     seen.add(account.id);
     accounts.push(account);
@@ -102,6 +144,25 @@ function parse(raw: string | null | undefined): unknown {
   }
 }
 
+/** O que vai para o `localStorage`: a conta do build vai sem senha. */
+function storedAccount(a: SavedAccount): Record<string, unknown> {
+  if (!a.fromBuild) return { ...a };
+  return {
+    id: a.id,
+    name: a.name,
+    server: a.server,
+    username: a.username,
+    addedAt: a.addedAt,
+    lastUsedAt: a.lastUsedAt,
+    fromBuild: true,
+  };
+}
+
+/**
+ * Grava as listas. Gravou: a conta única antiga (`iptv.credentials.v1`) sai, se ainda existir. Ela
+ * já entrou nas listas ao carregar; mantê-la deixaria uma senha órfã (ex.: a 1ª gravação falhou
+ * por falta de espaço e a lista foi removida depois).
+ */
 export function saveAccountsFile(
   file: AccountsFile,
   store: Storage | undefined = storage(),
@@ -110,30 +171,50 @@ export function saveAccountsFile(
   try {
     store.setItem(
       ACCOUNTS_KEY,
-      JSON.stringify({ v: FILE_VERSION, activeId: file.activeId, accounts: file.accounts }),
+      JSON.stringify({
+        v: FILE_VERSION,
+        activeId: file.activeId,
+        accounts: file.accounts.map(storedAccount),
+      }),
     );
-    return true;
   } catch {
     // Sem espaço: segue só em memória nesta sessão.
     return false;
   }
+  clearCredentials(store);
+  return true;
 }
 
 /**
- * Carrega as listas. Sem arquivo novo, migra a conta única antiga (`iptv.credentials.v1`) como
- * lista ativa; a chave antiga só sai depois que a nova foi gravada.
+ * Carrega as listas e migra a conta única antiga (`iptv.credentials.v1`): ela entra como lista
+ * (ativa, se não houver outra) e a chave antiga só sai depois que a nova foi gravada. `build`:
+ * conta do `.env.local`, que entra sozinha só na primeira abertura (nada gravado ainda). Remover
+ * a lista depois a tira de vez.
  */
 export function loadAccountsFile(
   store: Storage | undefined = storage(),
   now: number = Date.now(),
+  build: Credentials | null = null,
 ): AccountsFile {
   const current = parse(store?.getItem(ACCOUNTS_KEY));
-  if (current !== undefined) return readAccountsFile(current);
+  let file = current === undefined ? EMPTY_ACCOUNTS : readAccountsFile(current, build);
   const legacy = loadCredentials(store);
-  if (!legacy) return EMPTY_ACCOUNTS;
-  const migrated = upsertAccount(EMPTY_ACCOUNTS, legacy, undefined, now).file;
-  if (saveAccountsFile(migrated, store)) clearCredentials(store);
-  return migrated;
+  if (legacy) {
+    const id = accountKey(legacy);
+    if (!file.accounts.some((a) => a.id === id)) {
+      const upserted = upsertAccount(file, legacy, undefined, now).file;
+      file = { ...upserted, activeId: file.activeId ?? id };
+    }
+  } else if (current === undefined && build) {
+    const seeded = upsertAccount(EMPTY_ACCOUNTS, build, undefined, now);
+    file = {
+      activeId: seeded.id,
+      accounts: seeded.file.accounts.map((a) => ({ ...a, fromBuild: true as const })),
+    };
+  }
+  // Grava: apaga a chave antiga (se gravou) e marca que já abriu (a do build não volta sozinha).
+  if (legacy || (current === undefined && file.accounts.length > 0)) saveAccountsFile(file, store);
+  return file;
 }
 
 /**

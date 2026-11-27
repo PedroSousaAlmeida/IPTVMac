@@ -84,14 +84,18 @@ export function App() {
 
   const homeActive = detail === null && player === null && dialog === null && !lists;
   const detailActive = player === null && dialog === null && !lists;
+  // Início coberto (detalhes, player ou Minhas listas): escondido, não desmontado (guarda o foco).
+  // Escondido não pinta nem compõe as camadas dele na GPU e não pede detalhes/fundo do destaque.
+  const homeVisible = detail === null && player === null && !lists;
 
   return (
     <TvStage>
-      {/* Escondido (não desmontado) enquanto o player toca: o fundo precisa ser transparente. */}
-      <div style={{ display: player || lists ? 'none' : 'block' }}>
+      {/* O player precisa do fundo transparente: tudo que fica por baixo dele sai da tela. */}
+      <div style={{ display: homeVisible ? 'block' : 'none' }}>
         <HomeScreen
           key={session.accountKey ?? 'conta'}
           active={homeActive}
+          visible={homeVisible}
           onOpenMovie={(movie) => {
             setDetail({ kind: 'movie', movie });
           }}
@@ -109,6 +113,8 @@ export function App() {
           }}
           onExit={askExit}
         />
+      </div>
+      <div style={{ display: player || lists ? 'none' : 'block' }}>
         {detail?.kind === 'movie' && (
           <MovieDetailScreen
             key={detail.movie.id}

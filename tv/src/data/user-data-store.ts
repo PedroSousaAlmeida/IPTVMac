@@ -160,7 +160,10 @@ function groupBySeries(list: Progress[]): Progress[] {
 }
 
 /** Continuar assistindo: filmes/episódios começados e não terminados. Série: um item por série. */
-export function selectContinueWatching(data: UserData, kind: ShelfKind): Progress[] {
+export function selectContinueWatching(
+  data: Pick<UserData, 'progress'>,
+  kind: ShelfKind,
+): Progress[] {
   const wanted: ProgressKind = kind === 'movie' ? 'movie' : 'episode';
   const list = Object.keys(data.progress)
     .map((k) => data.progress[k])
@@ -169,7 +172,11 @@ export function selectContinueWatching(data: UserData, kind: ShelfKind): Progres
 }
 
 /** Assistidos recentemente (inclui os vistos), menos os escondidos depois do último play. */
-export function selectRecent(data: UserData, kind: ShelfKind, limit = RECENT_LIMIT): Progress[] {
+export function selectRecent(
+  data: Pick<UserData, 'progress' | 'hidden'>,
+  kind: ShelfKind,
+  limit = RECENT_LIMIT,
+): Progress[] {
   const wanted: ProgressKind = kind === 'movie' ? 'movie' : 'episode';
   const list = Object.keys(data.progress)
     .map((k) => data.progress[k])
@@ -211,6 +218,8 @@ export class UserDataStore extends Observable<UserDataState> {
   private loadToken = 0;
   /** Mudanças feitas enquanto a conta ainda carrega do IndexedDB: aplicadas ao terminar. */
   private pending: ((s: UserDataState) => UserDataState)[] = [];
+  /** Última operação na fila de cada chave (`user:<conta>`). */
+  private readonly writes = new Map<string, Promise<void>>();
 
   constructor(kv: KeyValueStore, options: { now?: () => number; saveDelayMs?: number } = {}) {
     super({ ...EMPTY, accountKey: null, loaded: false });
@@ -223,18 +232,27 @@ export class UserDataStore extends Observable<UserDataState> {
     return `user:${account}`;
   }
 
-  /** Troca de conta: grava o pendente da anterior e carrega a nova. */
+  /**
+   * Troca de conta. Tudo antes do primeiro `await` é síncrono: o estado da anterior some na hora
+   * (a tela da lista nova nunca lê nem grava dados da antiga) e o pendente dela entra na fila de
+   * gravação com o snapshot dela. A leitura da nova espera a fila da mesma chave.
+   */
   async setAccount(account: string | null): Promise<void> {
-    if (account === this.getSnapshot().accountKey) return;
-    // Token antes do flush: se outra troca começar durante o flush, a mais recente vence.
+    const previous = this.getSnapshot();
+    if (account === previous.accountKey) return;
     const token = ++this.loadToken;
-    await this.flush();
-    if (token !== this.loadToken) return;
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      void this.persist(previous);
+    }
     this.pending = [];
     this.setState({ ...EMPTY, accountKey: account, loaded: account === null });
     if (!account) return;
+    const key = this.storageKey(account);
+    await this.writes.get(key);
     const data = await this.kv
-      .get(this.storageKey(account))
+      .get(key)
       .then(readUserData)
       .catch(() => EMPTY);
     if (token !== this.loadToken) return;
@@ -244,6 +262,16 @@ export class UserDataStore extends Observable<UserDataState> {
     for (const change of pending) next = change(next);
     this.setState(next);
     if (pending.length > 0) this.scheduleSave();
+  }
+
+  /** Gravações e exclusões da mesma chave, uma de cada vez e na ordem em que foram pedidas. */
+  private enqueue(key: string, op: () => Promise<void>): Promise<void> {
+    const run = (this.writes.get(key) ?? Promise.resolve()).then(op).catch(() => undefined);
+    this.writes.set(key, run);
+    void run.then(() => {
+      if (this.writes.get(key) === run) this.writes.delete(key);
+    });
+    return run;
   }
 
   private update(change: (s: UserDataState) => UserDataState): void {
@@ -275,20 +303,26 @@ export class UserDataStore extends Observable<UserDataState> {
       this.saveTimer = null;
       this.pending = [];
     }
-    await this.kv.del(this.storageKey(account)).catch(() => undefined);
+    // Na fila: uma gravação desta conta já em voo (troca de lista) não recria a chave depois.
+    const key = this.storageKey(account);
+    await this.enqueue(key, () => this.kv.del(key));
   }
 
   /** Grava já (ao sair do player, ao esconder o app). */
   async flush(): Promise<void> {
-    if (!this.saveTimer) return;
-    clearTimeout(this.saveTimer);
-    this.saveTimer = null;
-    await this.persist();
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      await this.persist();
+      return;
+    }
+    const { accountKey } = this.getSnapshot();
+    if (accountKey) await this.writes.get(this.storageKey(accountKey));
   }
 
-  private async persist(): Promise<void> {
-    const s = this.getSnapshot();
-    if (!s.accountKey || !s.loaded) return;
+  /** Enfileira a gravação do snapshot (capturado agora, síncrono). */
+  private persist(s: UserDataState = this.getSnapshot()): Promise<void> {
+    if (!s.accountKey || !s.loaded) return Promise.resolve();
     const payload = {
       v: DATA_VERSION,
       progress: s.progress,
@@ -297,7 +331,8 @@ export class UserDataStore extends Observable<UserDataState> {
       lastChannel: s.lastChannel,
       recentChannels: s.recentChannels,
     };
-    await this.kv.set(this.storageKey(s.accountKey), payload).catch(() => undefined);
+    const key = this.storageKey(s.accountKey);
+    return this.enqueue(key, () => this.kv.set(key, payload));
   }
 
   readonly getProgress = (kind: ProgressKind, id: number): Progress | null =>

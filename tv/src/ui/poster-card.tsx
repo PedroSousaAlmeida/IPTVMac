@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { posterSized } from '../api';
 import { LazyImage } from './lazy-image';
 import { formatCount, formatRating } from './format';
 
@@ -35,7 +36,7 @@ export const PosterCard = memo(function PosterCard({
     <div className={`tv-poster${focused ? ' is-focused' : ''}`}>
       {focused && <div className="tv-poster-glow" />}
       <div className="tv-poster-art">
-        <LazyImage src={posterUrl} fallback={title} />
+        <LazyImage src={posterSized(posterUrl)} fallback={title} />
         {favorite && <span className="tv-badge is-left">♥</span>}
         {watched ? (
           <span className="tv-badge">✓</span>

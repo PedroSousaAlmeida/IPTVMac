@@ -82,7 +82,7 @@ const HERO_PUSH = 150;
 /**
  * Início de Filmes/Séries, no espírito Netflix/Apple TV: fundo em tela cheia do título em foco
  * (troca suave, com debounce, uma imagem só), informação à esquerda e fileiras horizontais.
- * Fileiras virtuais nos dois eixos: só ~4 fileiras x ~12 capas montadas, com 21 mil itens.
+ * Fileiras virtuais nos dois eixos: no máximo 3 fileiras x ~10 capas montadas, com 21 mil itens.
  */
 export function MediaHome<K extends MediaKind>({
   kind,
@@ -189,6 +189,9 @@ export function MediaHome<K extends MediaKind>({
   const onSeeAllCard = column >= rowCells.length;
 
   if (zone === 'rows' && shelves.length === 0) setZone('hero');
+  // A fileira do foco sumiu (ex.: tirou o último favorito): o foco adota a que ficou no lugar,
+  // senão a antiga, ao reaparecer, puxaria o foco de volta para ela.
+  if (rowId !== null && foundRow === -1 && shelf) setRowId(shelf.id);
 
   const featured = newCells[0]?.item;
   // No cartão "Ver todos" o destaque fica no último título da fileira (não pisca para o vazio).
@@ -259,12 +262,21 @@ export function MediaHome<K extends MediaKind>({
   };
 
   const retryShown = catalog.status === 'error' && items.length === 0;
+  // Lista sem filmes/séries (comum em lista só de TV ao vivo): mensagem, sem botões mortos.
+  const emptyShown = catalog.status === 'ready' && items.length === 0;
 
   useRemoteKeys((key) => {
     if (retryShown) {
       if (key.action === 'ok') void catalog.refresh();
       else if (key.action === 'up' || key.action === 'back') onFocusTabs();
       return true;
+    }
+    if (emptyShown) {
+      if (key.action === 'up' || key.action === 'back') {
+        onFocusTabs();
+        return true;
+      }
+      return false;
     }
     if (key.action === 'blue') {
       onSearch();
@@ -383,6 +395,17 @@ export function MediaHome<K extends MediaKind>({
       </div>
     );
   }
+  if (emptyShown) {
+    return (
+      <div className="tv-home-screen">
+        <StatusMessage
+          title={kind === 'movie' ? 'Nenhum filme nesta lista' : 'Nenhuma série nesta lista'}
+          text="O provedor não mandou nada aqui. Veja as outras abas ou troque de lista na aba Conta."
+          style={{ height: 1080 }}
+        />
+      </div>
+    );
+  }
 
   const info = hero.info;
   const series: Series | undefined = kind === 'series' ? focusedItem : undefined;
@@ -392,9 +415,10 @@ export function MediaHome<K extends MediaKind>({
   const runtime = info?.durationSecs ? formatRuntime(info.durationSecs) : '';
   const plot = info?.plot ?? series?.plot;
 
-  // Fileiras montadas: a de cima (sai pelo topo) até duas abaixo da do foco.
+  // Fileiras montadas: a de cima (sai pelo topo na animação), a do foco e a de baixo (só o
+  // título aparece, mas as capas já estão prontas ao descer). No destaque só a primeira aparece.
   const firstRow = Math.max(0, rowIndex - 1);
-  const lastRow = Math.min(shelves.length, rowIndex + 3);
+  const lastRow = Math.min(shelves.length, rowIndex + (zone === 'hero' ? 1 : 2));
   const trackY = -rowIndex * ROW_HEIGHT + (zone === 'hero' ? HERO_PUSH : 0);
   const rowsFocused = active && zone === 'rows';
 

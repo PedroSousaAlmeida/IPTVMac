@@ -10,6 +10,8 @@ import { MediaBrowser } from './media-browser';
 interface HomeScreenProps {
   /** false quando há detalhes/player/diálogo por cima. */
   active: boolean;
+  /** false quando está escondido sob detalhes/player/Minhas listas: nada de pedir o destaque. */
+  visible: boolean;
   onOpenMovie: (movie: Movie) => void;
   onOpenSeries: (series: Series) => void;
   /** Assistir direto do destaque (startAt em segundos; 0 = do começo). */
@@ -30,6 +32,7 @@ const TABS_HEIGHT = 132;
  */
 export function HomeScreen({
   active,
+  visible,
   onOpenMovie,
   onOpenSeries,
   onPlayMovie,
@@ -90,7 +93,7 @@ export function HomeScreen({
           <MediaBrowser
             kind="movie"
             active={contentActive && tab === 'movie'}
-            visible={tab === 'movie'}
+            visible={visible && tab === 'movie'}
             onOpen={onOpenMovie}
             onPlayMovie={onPlayMovie}
             onFocusTabs={focusTabs}
@@ -102,7 +105,7 @@ export function HomeScreen({
           <MediaBrowser
             kind="series"
             active={contentActive && tab === 'series'}
-            visible={tab === 'series'}
+            visible={visible && tab === 'series'}
             onOpen={onOpenSeries}
             onPlayMovie={onPlayMovie}
             onFocusTabs={focusTabs}

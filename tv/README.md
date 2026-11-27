@@ -40,7 +40,9 @@ npm run dev          # http://localhost:5173 (só localhost)
 ```
 
 - **Conta:** adicione uma lista na tela (link M3U ou servidor + usuário + senha), ou copie `.env.example` para `.env.local` (fora do git) e
-  preencha `VITE_XTREAM_SERVER`, `VITE_XTREAM_USERNAME`, `VITE_XTREAM_PASSWORD`.
+  preencha `VITE_XTREAM_SERVER`, `VITE_XTREAM_USERNAME`, `VITE_XTREAM_PASSWORD`. A conta do
+  `.env.local` entra como lista só na primeira abertura e a senha dela não é gravada no
+  `localStorage` (vem do build); removida, não volta.
 - **CORS:** no `npm run dev` toda chamada à API passa por `/__proxy?url=...`, um middleware que só
   existe no servidor de desenvolvimento (não vai para o build) e não registra nada (a URL tem a
   senha). Na TV o app chama o servidor direto (`config.xml` libera o acesso).
