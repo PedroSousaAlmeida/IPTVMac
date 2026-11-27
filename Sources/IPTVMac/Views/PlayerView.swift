@@ -1,40 +1,129 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 
-// NÃO importar AVKit aqui (ver AVPlayerViewFactory.swift): AVKit + SwiftUI no mesmo
-// arquivo puxa o overlay `_AVKit_SwiftUI`, que crasha em builds SwiftPM.
-
-/// Player nativo via `AVPlayerView` (AppKit). AVFoundation toca MP4/MOV/HLS;
-/// MKV/AVI vão para o IINA (fase 2: libmpv ou VLCKit embutido).
-struct PlayerView: View {
-    let movie: Movie
+/// O que tocar: título já pronto para a tela, URL (com a senha: só vive em memória, nunca é
+/// logada nem mostrada) e, para séries, o próximo episódio.
+struct Playback: Identifiable {
+    let id = UUID()
+    let title: String
     let url: URL
-    @Environment(\.dismiss) private var dismiss
-    @State private var model = PlayerModel()
-    @State private var iinaError: String?
+    /// Para gravar o progresso (continuar assistindo / já vi). nil = não grava.
+    var watch: WatchContext?
+    var next: Next?
 
-    private var nativelySupported: Bool {
-        ["mp4", "m4v", "mov", "m3u8"].contains((movie.containerExtension ?? "mp4").lowercased())
+    struct Next {
+        /// Ex.: "T1E4 · Título".
+        let label: String
+        let make: @MainActor () -> Playback
+    }
+}
+
+/// Player de vídeo com a libmpv (motor do IINA) e controles próprios. Toca por cima da janela
+/// principal (quem mostra é o navegador do catálogo); `onClose` volta para onde o usuário estava.
+///
+/// O `PlayerChrome` (janela, tela cheia, teclado) vive aqui e sobrevive à troca de episódio;
+/// cada vídeo é uma `PlayerSession` nova (mpv nova), então "Próximo episódio" não sai da tela cheia.
+struct PlayerView: View {
+    let onClose: () -> Void
+    let watchStore: WatchStore?
+
+    @State private var current: Playback
+    @State private var chrome = PlayerChrome()
+
+    init(playback: Playback, watchStore: WatchStore? = nil, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        self.watchStore = watchStore
+        _current = State(initialValue: playback)
+    }
+
+    init(title: String, url: URL, onClose: @escaping () -> Void) {
+        self.init(playback: Playback(title: title, url: url), onClose: onClose)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(movie.name).font(.headline).lineLimit(1)
-                Spacer()
-                Button("Abrir no IINA") { openInIINA() }
-                Button("Fechar") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(10)
+        PlayerSession(playback: current, chrome: chrome, watchStore: watchStore, onNext: playNext)
+            .id(current.id)
+            .onAppear { chrome.start(onClose: onClose) }
+            // Sempre que o player sai da tela: solta monitor, observers e cursor (a mpv para na sessão).
+            .onDisappear { chrome.stop() }
+    }
 
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.black)
+    private func playNext() {
+        guard let next = current.next else { return }
+        current = next.make()
+    }
+}
+
+extension PlayerView {
+    /// "1:02:03" / "4:05" (mesmo formato dos controles do player).
+    static func format(_ seconds: Double) -> String { PlayerSession.format(seconds) }
+}
+
+/// Um vídeo tocando: dona da `PlayerModel` (uma mpv por sessão) e dos controles.
+private struct PlayerSession: View {
+    let playback: Playback
+    let chrome: PlayerChrome
+    let watchStore: WatchStore?
+    let onNext: () -> Void
+
+    @State private var model = PlayerModel()
+    /// Gravação periódica do progresso (a cada 10s enquanto toca).
+    @State private var saveTask: Task<Void, Never>?
+    @State private var scrubValue: Double?
+    @State private var iinaError: String?
+
+    private var title: String { playback.title }
+    private var url: URL { playback.url }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            // Só repassa janela não nula: a sessão anterior, ao sair, não pode zerar a janela da atual.
+            MpvVideoView(model: model) { [chrome] window in if let window { chrome.window = window } }
+                .onTapGesture(count: 2) { chrome.toggleFullScreen() }
+
+            if model.isBuffering {
+                ProgressView().controlSize(.large).tint(.white)
+                    .allowsHitTesting(false)
+            }
+
+            if case .failed(let message) = model.phase {
+                failure(message)
+            } else {
+                controls
+                    .opacity(chrome.controlsVisible ? 1 : 0)
+                    .animation(.easeOut(duration: 0.2), value: chrome.controlsVisible)
+                    .allowsHitTesting(chrome.controlsVisible)
+                if model.isEnded, let next = playback.next {
+                    nextUpCard(next)
+                        .transition(.opacity)
+                }
+            }
         }
-        .frame(minWidth: 960, minHeight: 600)
-        .onAppear { if nativelySupported { model.start(url: url) } }
-        .onDisappear { model.stop() }
+        .ignoresSafeArea()
+        .onAppear {
+            model.start(url: url, title: title, startAt: playback.watch?.startAt)
+            chrome.attach(model)
+            startSaving()
+        }
+        .onDisappear {
+            saveTask?.cancel()
+            saveProgress() // antes do close: a posição ainda é a do vídeo
+            chrome.detach(model)
+            model.close()
+        }
+        .onChange(of: model.isPaused) {
+            chrome.showControls()
+            if model.isPaused { saveProgress() }
+        }
+        // Se abrir demorar mais que o auto-esconder, agenda de novo quando começar a tocar.
+        .onChange(of: model.phase) { if model.phase == .playing { chrome.showControls() } }
+        .onChange(of: model.isEnded) {
+            chrome.showControls()
+            if model.isEnded { saveProgress(ended: true) }
+        }
+        .onChange(of: scrubValue != nil) { _, scrubbing in chrome.isScrubbing = scrubbing }
+        .animation(.easeOut(duration: 0.2), value: model.isEnded)
         .alert(
             "Não foi possível abrir no IINA",
             isPresented: Binding(get: { iinaError != nil }, set: { if !$0 { iinaError = nil } }),
@@ -44,160 +133,447 @@ struct PlayerView: View {
         } message: { Text($0) }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if !nativelySupported {
-            ContentUnavailableView {
-                Label("Formato .\(movie.containerExtension ?? "?") não suportado pelo player nativo",
-                      systemImage: "play.slash")
-            } description: {
-                Text("Use o IINA para assistir este filme.")
-            } actions: {
-                Button("Abrir no IINA") { openInIINA() }
-            }
-        } else {
-            switch model.state {
-            case .failed(let message):
-                ContentUnavailableView {
-                    Label("Não foi possível reproduzir", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("Abrir no IINA") { openInIINA() }
-                }
-            case .idle, .loading, .ready:
-                ZStack {
-                    if let player = model.player {
-                        AVPlayerViewRepresentable(player: player)
-                    }
-                    if model.state != .ready {
-                        ProgressView().controlSize(.large).tint(.white)
-                    }
-                }
+    // MARK: - Progresso
+
+    private func startSaving() {
+        guard playback.watch != nil else { return }
+        saveTask?.cancel()
+        saveTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+                if !model.isPaused, !model.isEnded { saveProgress() }
             }
         }
+    }
+
+    /// Grava no histórico (o SQLite roda no actor, fora da main). Só depois que o vídeo começou
+    /// de verdade: sair durante o carregamento não pode apagar a posição salva com um zero.
+    private func saveProgress(ended: Bool = false) {
+        guard let context = playback.watch, let watchStore, model.phase == .playing else { return }
+        let duration = model.duration.isFinite && model.duration > 0 ? model.duration : 0
+        var position = model.position
+        if ended, duration > 0 { position = max(position, duration) }
+        guard position.isFinite, position > 0 else { return }
+        watchStore.record(context, position: position, duration: duration)
+    }
+
+    /// Fim do episódio: cartão com o próximo (sem tocar sozinho; o usuário decide).
+    private func nextUpCard(_ next: Playback.Next) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("A seguir")
+                .font(Theme.meta.weight(.semibold))
+                .foregroundStyle(Theme.tungsten)
+            Text(next.label)
+                .font(Theme.section)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+            HStack(spacing: 10) {
+                Button(action: onNext) {
+                    Label("Próximo episódio", systemImage: "forward.end.fill")
+                }
+                .buttonStyle(TungstenButtonStyle())
+                Button("Voltar") { chrome.requestClose() }
+                    .buttonStyle(OutlineButtonStyle())
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 340, alignment: .leading)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .padding(.trailing, 28)
+        .padding(.bottom, 120) // acima da barra de controles
+    }
+
+    private func failure(_ message: String) -> some View {
+        CinemaEmptyState(symbol: "exclamationmark.triangle", title: "Não foi possível reproduzir", message: message) {
+            HStack(spacing: 12) {
+                Button("Voltar") { chrome.requestClose() }
+                    .buttonStyle(TungstenButtonStyle())
+                Button("Abrir no IINA") { openInIINA() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+            }
+        }
+        .background(Theme.velvet)
+    }
+
+    // MARK: - Controles
+
+    private var controls: some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer(minLength: 0)
+            bottomBar
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 14) {
+            Button { chrome.requestClose() } label: {
+                Label("Voltar", systemImage: "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Voltar (Esc)")
+
+            Text(title)
+                .font(Theme.section)
+                .lineLimit(1)
+            Spacer()
+            if let next = playback.next {
+                Button { onNext() } label: {
+                    Label("Próximo episódio", systemImage: "forward.end.fill")
+                }
+                .help("Próximo: \(next.label)")
+            }
+            Button("Abrir no IINA") { openInIINA() }
+                .help("Abre no IINA")
+        }
+        // Fora da tela cheia, o conteúdo fica sob a barra de título: deixa espaço para os botões da janela.
+        .padding(.leading, chrome.isFullScreen ? 16 : 84)
+        .padding(.trailing, 16)
+        .padding(.top, chrome.isFullScreen ? 12 : 8)
+        .padding(.bottom, 24)
+        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+        .onHover { chrome.hoveringControls = $0; chrome.showControls() }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text(Self.format(scrubValue ?? model.position))
+                    .monospacedDigit().frame(minWidth: 56, alignment: .trailing)
+                Slider(
+                    value: Binding(
+                        get: { scrubValue ?? model.position },
+                        set: { scrubValue = $0 }
+                    ),
+                    in: 0...max(duration, 1),
+                    onEditingChanged: { editing in
+                        // Seek só ao soltar: em HTTP cada seek é uma requisição nova.
+                        if !editing, let value = scrubValue {
+                            model.seek(to: value)
+                            scrubValue = nil
+                        }
+                        chrome.showControls()
+                    }
+                )
+                .disabled(duration <= 0)
+                Text(Self.format(duration))
+                    .monospacedDigit().frame(minWidth: 56, alignment: .leading)
+            }
+
+            HStack(spacing: 16) {
+                iconButton(model.isPaused || model.isEnded ? "play.fill" : "pause.fill",
+                           help: "Reproduzir/pausar (espaço)") { model.togglePause() }
+                iconButton("gobackward.10", help: "Voltar 10s (←)") { model.seek(by: -10) }
+                iconButton("goforward.10", help: "Avançar 10s (→)") { model.seek(by: 10) }
+
+                Spacer()
+
+                iconButton(volumeIcon, help: "Mudo") { model.toggleMute() }
+                Slider(value: Binding(get: { model.isMuted ? 0 : model.volume },
+                                      set: { model.setVolume($0) }),
+                       in: 0...100)
+                    .frame(width: 100)
+
+                audioMenu
+                subtitleMenu
+
+                iconButton(chrome.isFullScreen ? "arrow.down.right.and.arrow.up.left"
+                                               : "arrow.up.left.and.arrow.down.right",
+                           help: "Tela cheia (F)") { chrome.toggleFullScreen() }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(16)
+        .onHover { chrome.hoveringControls = $0; chrome.showControls() }
+    }
+
+    /// Duração só se for sensata (stream corrompido pode mandar 1e20).
+    private var duration: Double {
+        model.duration.isFinite && model.duration > 0 && model.duration < Self.maxSeconds ? model.duration : 0
+    }
+
+    private var volumeIcon: String {
+        if model.isMuted || model.volume == 0 { return "speaker.slash.fill" }
+        return model.volume < 50 ? "speaker.wave.1.fill" : "speaker.wave.3.fill"
+    }
+
+    private var audioMenu: some View {
+        Menu {
+            if model.audioTracks.isEmpty {
+                Text("Sem faixas de áudio")
+            }
+            ForEach(model.audioTracks) { track in
+                Toggle(track.label, isOn: Binding(get: { track.selected },
+                                                  set: { if $0 { model.selectAudio(track.id) } }))
+            }
+        } label: {
+            Image(systemName: "waveform")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Faixa de áudio")
+    }
+
+    private var subtitleMenu: some View {
+        Menu {
+            Toggle("Desligada", isOn: Binding(get: { !model.subtitleTracks.contains { $0.selected } },
+                                              set: { if $0 { model.selectSubtitle(nil) } }))
+            ForEach(model.subtitleTracks) { track in
+                Toggle(track.label, isOn: Binding(get: { track.selected },
+                                                  set: { if $0 { model.selectSubtitle(track.id) } }))
+            }
+        } label: {
+            Image(systemName: "captions.bubble")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Legenda")
+    }
+
+    private func iconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: { action(); chrome.showControls() }) {
+            Image(systemName: systemName).font(.title3).frame(width: 28, height: 28)
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     private func openInIINA() {
-        guard let iina = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.colliderli.iina") else {
-            iinaError = "O IINA não está instalado. Instale com `brew install --cask iina` ou em iina.io."
-            return
-        }
         model.pause()
-        NSWorkspace.shared.open([url], withApplicationAt: iina, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            guard error != nil else { return }
-            // Não repassa error.localizedDescription: pode conter a URL (com a senha).
-            Task { @MainActor in iinaError = "O IINA não conseguiu abrir o filme." }
-        }
+        Task { iinaError = await IINALauncher.open(url) }
+    }
+
+    /// Limite de exibição: 999 horas. Acima disso o valor é lixo do stream.
+    private static let maxSeconds: Double = 999 * 3600
+
+    static func format(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(min(seconds, maxSeconds)) // nunca converte Double fora da faixa de Int
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }
 
-// MARK: - Model
+// MARK: - Janela, teclado e auto-esconder
 
+/// Tudo que o player faz na janela principal: monitor de teclado/mouse, tela cheia, título e
+/// auto-esconder dos controles. O monitor só segura `self` fraco (nunca a struct da View), e
+/// `stop()` (onDisappear) ou o `deinit` desfazem tudo.
 @MainActor
 @Observable
-final class PlayerModel {
-    enum State: Equatable {
-        case idle, loading, ready
-        case failed(String)
+final class PlayerChrome {
+    enum Key { case space, left, right, up, down, f, escape }
+
+    private(set) var isFullScreen = false
+    private(set) var controlsVisible = true
+    @ObservationIgnored var hoveringControls = false
+    @ObservationIgnored var isScrubbing = false {
+        didSet { if !isScrubbing { showControls() } }
     }
 
-    private(set) var state: State = .idle
-    private(set) var player: AVPlayer?
-    @ObservationIgnored private var observeTasks: [Task<Void, Never>] = []
-
-    func start(url: URL) {
-        guard player == nil else { return }
-        let item = AVPlayerItem(url: url)
-        let player = AVPlayer(playerItem: item)
-        self.player = player
-        state = .loading
-
-        observeTasks = [
-            Task { [weak self] in
-                for await status in item.publisher(for: \.status).values {
-                    guard let self, !Task.isCancelled else { return }
-                    switch status {
-                    case .readyToPlay:
-                        if self.state == .loading { self.state = .ready }
-                    case .failed:
-                        self.fail(item.error, url: url)
-                        return
-                    default:
-                        break
-                    }
-                }
-            },
-            Task { [weak self] in
-                // Falha no meio da reprodução (ex.: conexão caiu).
-                let name = AVPlayerItem.failedToPlayToEndTimeNotification
-                for await note in NotificationCenter.default.notifications(named: name, object: item) {
-                    guard let self, !Task.isCancelled else { return }
-                    let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-                    self.fail(error ?? item.error, url: url)
-                    return
-                }
-            },
-        ]
-        player.play()
+    @ObservationIgnored weak var window: NSWindow? {
+        didSet {
+            guard window !== oldValue else { return }
+            // Depois do stop() a view ainda pode reentrar numa janela no meio da saída: ignora.
+            guard !stopped || window == nil else { window = nil; return }
+            restoreWindow(oldValue)
+            observeWindow(window)
+            guard let window else { return }
+            window.acceptsMouseMovedEvents = true
+            isFullScreen = window.styleMask.contains(.fullScreen)
+            wasFullScreen = isFullScreen
+            savedTitleVisibility = window.titleVisibility
+            window.titleVisibility = .hidden // o título da janela não fica por cima do vídeo
+        }
     }
 
-    func pause() { player?.pause() }
+    @ObservationIgnored private weak var model: PlayerModel?
+    @ObservationIgnored private var onClose: (() -> Void)?
+    @ObservationIgnored private var hideTask: Task<Void, Never>?
+    @ObservationIgnored private var wasFullScreen = false
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var savedTitleVisibility: NSWindow.TitleVisibility?
+    /// Monitor e observers numa caixa Sendable para o `deinit` (nonisolated) conseguir remover.
+    @ObservationIgnored private let tokens = Tokens()
 
+    nonisolated init() {}
+
+    deinit {
+        tokens.removeAll()
+    }
+
+    // MARK: Ciclo de vida
+
+    func start(onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        installMonitor()
+        showControls()
+    }
+
+    /// Sessão (vídeo) atual. Na troca de episódio a nova chega antes ou depois da saída da antiga.
+    func attach(_ model: PlayerModel) {
+        self.model = model
+        showControls()
+    }
+
+    func detach(_ model: PlayerModel) {
+        if self.model === model { self.model = nil }
+    }
+
+    /// Idempotente. Remove monitor e observers, devolve título e cursor, cancela o auto-esconder.
     func stop() {
-        observeTasks.forEach { $0.cancel() }
-        observeTasks = []
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
-        state = .idle
+        stopped = true
+        hideTask?.cancel()
+        hideTask = nil
+        tokens.removeMonitor()
+        let current = window
+        window = nil // didSet: remove observers e restaura o título
+        if let current, current.styleMask.contains(.fullScreen), !wasFullScreen {
+            current.toggleFullScreen(nil) // a tela cheia foi do player: sai dela junto
+        }
+        NSCursor.setHiddenUntilMouseMoves(false)
+        onClose = nil
+        model = nil
     }
 
-    private func fail(_ error: Error?, url: URL) {
-        player?.pause()
-        state = .failed(Self.safeMessage(for: error, url: url))
+    /// Botão Voltar / Esc fora da tela cheia.
+    func requestClose() {
+        let close = onClose
+        stop()
+        close?()
     }
 
-    /// Mensagem fixa por código de erro. Nunca usa o texto do sistema, que pode conter a URL
-    /// do stream (com usuário e senha no path).
-    private static func safeMessage(for error: Error?, url _: URL) -> String {
-        guard let error else { return "O servidor não respondeu ou o formato não é suportado." }
-        let ns = error as NSError
-        if ns.domain == NSURLErrorDomain {
-            switch ns.code {
-            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost:
-                return "Sem conexão com a internet."
-            case NSURLErrorTimedOut:
-                return "O servidor demorou demais para responder."
-            case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
-                return "Não foi possível conectar ao servidor."
-            case NSURLErrorFileDoesNotExist, NSURLErrorResourceUnavailable:
-                return "O filme não está disponível no servidor."
-            case NSURLErrorUserAuthenticationRequired, NSURLErrorNoPermissionsToReadFile:
-                return "O servidor recusou o acesso a este filme."
-            default: break
+    func toggleFullScreen() {
+        window?.toggleFullScreen(nil)
+    }
+
+    // MARK: Auto-esconder
+
+    func showControls() {
+        controlsVisible = true
+        hideTask?.cancel()
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, !Task.isCancelled, let model = self.model,
+                  !model.isPaused, !model.isEnded, model.phase == .playing,
+                  !self.hoveringControls, !self.isScrubbing else { return }
+            self.controlsVisible = false
+            if self.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
+        }
+    }
+
+    // MARK: Teclado e mouse
+
+    private func installMonitor() {
+        tokens.removeMonitor()
+        tokens.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved, .leftMouseDragged]) {
+            [weak self] event in
+            // Só passa tipos Sendable para dentro do assumeIsolated (NSEvent não é).
+            let isKey = event.type == .keyDown
+            let key = isKey ? Self.key(for: event) : nil
+            let eventWindow = event.window.map(ObjectIdentifier.init)
+            let swallow = MainActor.assumeIsolated { () -> Bool in
+                guard let self, let window = self.window, eventWindow == ObjectIdentifier(window) else {
+                    return false
+                }
+                guard isKey else { self.showControls(); return false }
+                guard let key else { return false }
+                self.handle(key)
+                return true
+            }
+            return swallow ? nil : event
+        }
+    }
+
+    private func handle(_ key: Key) {
+        guard let model else { return }
+        showControls()
+        switch key {
+        case .space: model.togglePause()
+        case .left: model.seek(by: -10)
+        case .right: model.seek(by: 10)
+        case .up: model.setVolume(model.volume + 5)
+        case .down: model.setVolume(model.volume - 5)
+        case .f: toggleFullScreen()
+        case .escape:
+            // Na janela única, Esc primeiro sai da tela cheia; só depois sai do player.
+            if window?.styleMask.contains(.fullScreen) == true { toggleFullScreen() } else { requestClose() }
+        }
+    }
+
+    // MARK: Janela
+
+    private func observeWindow(_ window: NSWindow?) {
+        tokens.removeObservers()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        var list = [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification].map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isFullScreen = self?.window?.styleMask.contains(.fullScreen) ?? false
+                }
             }
         }
-        if ns.domain == AVFoundationErrorDomain {
-            switch ns.code {
-            case AVError.Code.fileFormatNotRecognized.rawValue, AVError.Code.decoderNotFound.rawValue,
-                 AVError.Code.formatUnsupported.rawValue:
-                return "Formato não suportado pelo player nativo. Use \"Abrir no IINA\"."
-            case AVError.Code.contentIsUnavailable.rawValue, AVError.Code.noLongerPlayable.rawValue:
-                return "O filme não está disponível no servidor."
-            default: break
+        // Janela fechada com o player aberto (⌘W): para a mpv mesmo se o onDisappear não vier.
+        list.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.model?.close()
+                self?.stop()
             }
-        }
-        return "Falha ao carregar o filme (\(ns.domain) \(ns.code))."
+        })
+        tokens.observers = list
     }
-}
 
-// MARK: - AppKit bridge
+    private func restoreWindow(_ window: NSWindow?) {
+        if let window, let savedTitleVisibility { window.titleVisibility = savedTitleVisibility }
+        savedTitleVisibility = nil
+    }
 
-private struct AVPlayerViewRepresentable: NSViewRepresentable {
-    let player: AVPlayer
+    private nonisolated static func key(for event: NSEvent) -> Key? {
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        guard mods.isEmpty else { return nil } // deixa ⌘W, ⌘Q etc. com o sistema
+        switch event.keyCode {
+        case 49: return .space
+        case 123: return .left
+        case 124: return .right
+        case 126: return .up
+        case 125: return .down
+        case 53: return .escape
+        default:
+            return event.charactersIgnoringModifiers?.lowercased() == "f" ? .f : nil
+        }
+    }
 
-    func makeNSView(context: Context) -> NSView { AVPlayerViewFactory.make(player: player) }
-    func updateNSView(_ nsView: NSView, context: Context) { AVPlayerViewFactory.update(nsView, player: player) }
-    static func dismantleNSView(_ nsView: NSView, coordinator: ()) { AVPlayerViewFactory.detach(nsView) }
+    /// Tokens do NSEvent/NotificationCenter. As duas APIs de remoção aceitam qualquer thread
+    /// (o deinit do PlayerChrome pode não rodar isolado na main).
+    private final class Tokens: @unchecked Sendable {
+        var monitor: Any?
+        var observers: [NSObjectProtocol] = []
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        func removeObservers() {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers = []
+        }
+
+        func removeAll() {
+            removeMonitor()
+            removeObservers()
+        }
+    }
 }

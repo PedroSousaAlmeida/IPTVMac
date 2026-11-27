@@ -4,27 +4,101 @@ import Observation
 @MainActor
 @Observable
 final class SessionStore {
-    private(set) var client: XtreamClient?
+    /// Fase da sessão. Começa em `.loading`: a janela abre na hora e o Keychain é lido fora da
+    /// main thread (o macOS pode pedir permissão do Keychain e segurar a leitura por minutos).
+    enum Phase: Equatable {
+        case loading
+        case loggedOut
+        case loggedIn
+    }
 
-    init() {
-        if let saved = KeychainStore.load() { client = XtreamClient(credentials: saved) }
+    private(set) var phase: Phase = .loading
+    private(set) var client: XtreamClient?
+    /// Dados da conta (status, validade, conexões). Buscado pelo app; nil até a primeira resposta.
+    private(set) var account: AccountDetails?
+    private(set) var accountError: LoginError?
+    private(set) var isLoadingAccount = false
+    /// Sobe 1 a cada "Atualizar agora" nas Configurações; as telas de catálogo observam e recarregam.
+    private(set) var catalogRefreshRequest = 0
+
+    @ObservationIgnored private var restoreTask: Task<Void, Never>?
+    @ObservationIgnored private var accountTask: Task<Void, Never>?
+
+    init() {}
+
+    /// Chamar quando a janela aparece. Lê o Keychain fora da main thread e decide login × catálogo.
+    func restore() {
+        guard phase == .loading, restoreTask == nil else { return }
+        restoreTask = Task {
+            let saved = await Task.detached(priority: .userInitiated) { KeychainStore.load() }.value
+            // Se o usuário fez login enquanto a leitura esperava, não sobrescreve.
+            guard phase == .loading else { return }
+            if let saved {
+                client = XtreamClient(credentials: saved)
+                phase = .loggedIn
+            } else {
+                phase = .loggedOut
+            }
+        }
     }
 
     /// Valida as credenciais (login + status da conta) e, se der certo, salva no Keychain.
     /// Lança `LoginError` com mensagens prontas para a UI, ou `CancellationError`.
     func login(_ credentials: Credentials) async throws {
-        try await Self.verifyAccount(credentials)
-        do {
-            try KeychainStore.save(credentials)
-        } catch {
-            throw LoginError.keychain
-        }
+        let details = try await Self.verifyAccount(credentials)
+        // Keychain fora da main thread: pode abrir diálogo de permissão do sistema.
+        let saved = await Task.detached(priority: .userInitiated) { () -> Bool in
+            do { try KeychainStore.save(credentials); return true } catch { return false }
+        }.value
+        guard saved else { throw LoginError.keychain }
+        restoreTask?.cancel()
+        account = details
+        accountError = nil
         client = XtreamClient(credentials: credentials)
+        phase = .loggedIn
     }
 
+    /// Sai da conta: apaga o Keychain e o cache do catálogo dessa conta, e volta para o login.
     func logout() {
-        KeychainStore.delete()
+        let credentials = client?.credentials
+        accountTask?.cancel()
+        accountTask = nil
         client = nil
+        account = nil
+        accountError = nil
+        isLoadingAccount = false
+        phase = .loggedOut
+        Task.detached(priority: .utility) {
+            KeychainStore.delete()
+            if let credentials { LibraryStorage.deleteCatalog(for: credentials) }
+        }
+    }
+
+    /// Pede às telas de catálogo que baixem a lista de novo.
+    func requestCatalogRefresh() {
+        catalogRefreshRequest &+= 1
+    }
+
+    /// Busca status/validade/conexões da conta atual (aba Conta das Configurações).
+    func refreshAccount() {
+        guard let credentials = client?.credentials, !isLoadingAccount else { return }
+        isLoadingAccount = true
+        accountTask = Task {
+            defer { if client?.credentials == credentials { isLoadingAccount = false } }
+            do {
+                let details = try await Self.fetchAccount(credentials)
+                guard client?.credentials == credentials else { return }
+                account = details
+                accountError = nil
+            } catch is CancellationError {
+            } catch let error as LoginError {
+                guard client?.credentials == credentials else { return }
+                accountError = error
+            } catch {
+                guard client?.credentials == credentials else { return }
+                accountError = .serverUnreachable
+            }
+        }
     }
 
     // MARK: - Verificação da conta (fora da main thread)
@@ -42,7 +116,20 @@ final class SessionStore {
 
     /// `nonisolated async`: roda fora da main thread (rede + JSON).
     /// Nunca inclui a URL nos erros: ela contém a senha.
-    private nonisolated static func verifyAccount(_ credentials: Credentials) async throws {
+    private nonisolated static func verifyAccount(_ credentials: Credentials) async throws -> AccountDetails {
+        let account = try await fetchAccountResponse(credentials)
+        try account.validate(now: .now)
+        return account.details
+    }
+
+    /// Como `verifyAccount`, mas sem recusar conta expirada/inativa: a aba Conta mostra o status.
+    private nonisolated static func fetchAccount(_ credentials: Credentials) async throws -> AccountDetails {
+        let account = try await fetchAccountResponse(credentials)
+        guard let info = account.userInfo, info.auth else { throw LoginError.invalidLogin }
+        return account.details
+    }
+
+    private nonisolated static func fetchAccountResponse(_ credentials: Credentials) async throws -> AccountResponse {
         var comps = URLComponents(url: credentials.server.appending(path: "player_api.php"),
                                   resolvingAgainstBaseURL: false)
         comps?.queryItems = [
@@ -72,13 +159,11 @@ final class SessionStore {
         default: throw LoginError.serverError(http.statusCode)
         }
 
-        let account: AccountResponse
         do {
-            account = try JSONDecoder().decode(AccountResponse.self, from: data)
+            return try JSONDecoder().decode(AccountResponse.self, from: data)
         } catch {
             throw LoginError.unexpectedResponse
         }
-        try account.validate(now: .now)
     }
 }
 
@@ -91,12 +176,25 @@ struct AccountResponse: Decodable, Sendable {
         var auth: Bool
         var status: String?
         var expiresAt: Date?
+        var createdAt: Date?
+        var isTrial: Bool?
+        var activeConnections: Int?
+        var maxConnections: Int?
     }
 
     var userInfo: UserInfo?
 
+    /// Resumo para a UI (sem nada sensível).
+    var details: AccountDetails {
+        AccountDetails(status: userInfo?.status, expiresAt: userInfo?.expiresAt, createdAt: userInfo?.createdAt,
+                       isTrial: userInfo?.isTrial, activeConnections: userInfo?.activeConnections,
+                       maxConnections: userInfo?.maxConnections)
+    }
+
     private enum Keys: String, CodingKey { case user_info }
-    private enum InfoKeys: String, CodingKey { case auth, status, exp_date }
+    private enum InfoKeys: String, CodingKey {
+        case auth, status, exp_date, created_at, is_trial, active_cons, max_connections
+    }
 
     init(from decoder: Decoder) throws {
         let root = try decoder.container(keyedBy: Keys.self)
@@ -111,10 +209,24 @@ struct AccountResponse: Decodable, Sendable {
         }
         let auth = Self.loose(info, .auth).map { $0 == "1" || $0.lowercased() == "true" } ?? false
         let status = Self.loose(info, .status)
-        let expiresAt = Self.loose(info, .exp_date)
-            .flatMap(TimeInterval.init)
-            .flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
-        userInfo = UserInfo(auth: auth, status: status, expiresAt: expiresAt)
+        userInfo = UserInfo(auth: auth, status: status,
+                            expiresAt: Self.date(info, .exp_date),
+                            createdAt: Self.date(info, .created_at),
+                            isTrial: Self.loose(info, .is_trial).map { $0 == "1" || $0.lowercased() == "true" },
+                            activeConnections: Self.count(info, .active_cons),
+                            maxConnections: Self.count(info, .max_connections))
+    }
+
+    /// Timestamp Unix em segundos, numa faixa sensata (1970 < t < ano ~5000).
+    private static func date(_ c: KeyedDecodingContainer<InfoKeys>, _ key: InfoKeys) -> Date? {
+        guard let t = loose(c, key).flatMap(TimeInterval.init), t.isFinite, t > 0, t < 1e11 else { return nil }
+        return Date(timeIntervalSince1970: t)
+    }
+
+    /// Contagem pequena e não negativa (conexões).
+    private static func count(_ c: KeyedDecodingContainer<InfoKeys>, _ key: InfoKeys) -> Int? {
+        guard let n = loose(c, key).flatMap(Int.init), (0...10_000).contains(n) else { return nil }
+        return n
     }
 
     func validate(now: Date) throws {
@@ -143,6 +255,16 @@ struct AccountResponse: Decodable, Sendable {
         }
         return trimmed
     }
+}
+
+/// O que a aba Conta mostra. Sem servidor/usuário/senha: esses vêm das credenciais.
+struct AccountDetails: Equatable, Sendable {
+    var status: String?
+    var expiresAt: Date?
+    var createdAt: Date?
+    var isTrial: Bool?
+    var activeConnections: Int?
+    var maxConnections: Int?
 }
 
 // MARK: - Erros de login

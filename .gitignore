@@ -3,3 +3,6 @@ build/
 *.app
 .swiftpm/
 .DS_Store
+.review/
+Resources/AppIcon-1024.png
+Resources/AppIcon.iconset/

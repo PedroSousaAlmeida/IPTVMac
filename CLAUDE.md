@@ -16,10 +16,10 @@ Projeto pessoal.
 | Fonte de dados | API Xtream Codes (`player_api.php`) | Padrão dos provedores IPTV |
 | Credenciais | Keychain (`KeychainStore`) | Nunca em UserDefaults/arquivo/log |
 | Imagens | `ImageCache` (actor + NSCache + URLCache, downsample via ImageIO) | Grade fluida |
-| Player | AVKit `AVPlayerView` via NSViewRepresentable (MP4/MOV/HLS); nunca o `VideoPlayer` do SwiftUI (crasha em build SwiftPM) + botão "Abrir no IINA" para MKV/AVI | MVP hoje; ver Fase 2 |
+| Player | libmpv (motor do IINA) via render API OpenGL num `CAOpenGLLayer` (target ObjC `MpvRender`), hwdec VideoToolbox, controles próprios em SwiftUI, toca dentro da janela principal (Voltar/Esc) + botão "Abrir no IINA" | Toca mp4/mkv/avi/HEVC; AVPlayer travava nos HTTP do provedor |
 | Testes | XCTest em `Tests/` | **Precisa do Xcode instalado** para rodar `swift test` |
 
-**Sem dependências externas no MVP.**
+**Única dependência externa: libmpv do Homebrew.** A máquina precisa de `brew install mpv` (a dylib não é empacotada no .app; `scripts/bundle.sh` checa).
 
 ## Estrutura
 
@@ -29,13 +29,20 @@ Sources/IPTVMac/
   Models/     Credentials, VODCategory, Movie (decoder tolerante a tipos inconsistentes)
   Services/   XtreamClient, SessionStore (@MainActor @Observable), KeychainStore, ImageCache,
               MovieCatalog (filtro/ordem/busca), CatalogCache (JSON em disco)
-  Views/      LoginView, ServerLinkParser, MoviesView (+PosterCell), PlayerView, AVPlayerViewFactory
-scripts/bundle.sh   gera build/IPTVMac.app assinado ad-hoc
+  Player/     MpvCore (mpv_handle + thread de eventos), PlayerModel (@MainActor @Observable),
+              MpvVideoView (NSView com a camada GL)
+  Views/      LoginView, ServerLinkParser, MoviesView (+PosterCell), MovieDetailView (get_vod_info),
+              PlayerView (player por cima da janela principal + controles), Theme, CinemaComponents, IINALauncher
+Sources/CMpv/       system library (module map dos headers da mpv)
+Sources/MpvRender/  MPVVideoLayer (ObjC): CAOpenGLLayer + mpv_render_context
+scripts/bundle.sh   gera build/IPTVMac.app assinado ad-hoc (com Resources/AppIcon.icns)
+scripts/make-icon.swift  desenha o ícone em código e gera Resources/AppIcon.icns
 ```
 
 ## Comandos
 
 ```bash
+brew install mpv            # pré-requisito do player
 swift build                 # compila (debug)
 ./scripts/bundle.sh         # gera build/IPTVMac.app (release)
 open build/IPTVMac.app      # abre o app
@@ -82,8 +89,9 @@ Decisões e padrões detalhados: `docs/DECISOES.md`.
 - [x] Login refinado (link M3U, erros claros) e crash do player corrigido
 
 **Fase 2: player universal**
-- Embutir libmpv (via `brew install mpv` + module map / ou build próprio) ou VLCKit, para tocar MKV/HEVC/AC3 dentro do app
-- Tela de detalhes (`get_vod_info`): sinopse, backdrop, duração
+- [x] libmpv embutida (via `brew install mpv` + module map), toca MKV/HEVC/AC3 dentro do app
+- Empacotar as dylibs da mpv no .app (hoje depende do Homebrew)
+- [x] Tela de detalhes (`get_vod_info`): sinopse, backdrop, duração
 
 **Fase 3: uso diário**
 - Continuar assistindo (salvar posição), favoritos, histórico

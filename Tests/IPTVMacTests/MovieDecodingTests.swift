@@ -96,20 +96,20 @@ final class CatalogTests: XCTestCase {
     ]
 
     func testIndexDedupesAndCounts() {
-        let index = CatalogIndex(movies: movies)
+        let index = CatalogIndex(items: movies)
         XCTAssertEqual(index.totalCount, 3)
         XCTAssertEqual(index.counts, ["a": 2, "b": 1])
     }
 
     func testSortOrders() {
-        let index = CatalogIndex(movies: movies)
+        let index = CatalogIndex(items: movies)
         XCTAssertEqual(index.filter(scope: .all, sort: .recent, query: "").map(\.id), [2, 1, 3])
         XCTAssertEqual(index.filter(scope: .all, sort: .name, query: "").map(\.id), [2, 3, 1])
         XCTAssertEqual(index.filter(scope: .all, sort: .rating, query: "").map(\.id), [2, 1, 3])
     }
 
     func testFilterByCategoryAndAccentInsensitiveSearch() {
-        let index = CatalogIndex(movies: movies)
+        let index = CatalogIndex(items: movies)
         XCTAssertEqual(index.filter(scope: .category("a"), sort: .name, query: "").map(\.id), [3, 1])
         XCTAssertEqual(index.filter(scope: .all, sort: .name, query: "AÇA").map(\.id), [2, 3])
         XCTAssertEqual(index.filter(scope: .all, sort: .name, query: "total acao").map(\.id), [2])
@@ -127,19 +127,45 @@ final class CatalogTests: XCTestCase {
                           CatalogCache.key(for: .init(server: a.server, username: "maria", password: "x")))
     }
 
+    /// O cache de filmes gravado antes da generalização (lista sob "movies") continua válido.
+    func testLegacyMovieCacheStillLoads() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appending(path: "c.json")
+        try Data(#"{"version":1,"savedAt":5,"categories":[{"category_id":"a","category_name":"A"}],"movies":[{"stream_id":1,"name":"X"}]}"#.utf8).write(to: url)
+        let loaded = try XCTUnwrap(CatalogCache.load(from: url, as: Movie.self))
+        XCTAssertEqual(loaded.items.map(\.id), [1])
+    }
+
+    func testCachePrefixesAndDeleteAll() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let creds = Credentials(server: URL(string: "http://srv.com")!, username: "u", password: "p")
+        let movies = CatalogCache.fileURL(for: creds, in: dir)
+        let series = CatalogCache.fileURL(for: creds, kind: .series, in: dir)
+        XCTAssertTrue(movies.lastPathComponent.hasPrefix("catalog-"))
+        XCTAssertTrue(series.lastPathComponent.hasPrefix("series-"))
+        try CatalogCache.save(CatalogSnapshot<Movie>(savedAt: .now, categories: [], items: []), to: movies)
+        try CatalogCache.save(CatalogSnapshot<Series>(savedAt: .now, categories: [], items: []), to: series)
+        CatalogCache.deleteAll(for: creds, in: dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: movies.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: series.path))
+    }
+
     func testCacheSaveAndLoad() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "c.json")
         let snapshot = CatalogSnapshot(savedAt: Date(timeIntervalSince1970: 5),
-                                       categories: [.init(id: "a", name: "A")], movies: Array(movies.prefix(3)))
+                                       categories: [.init(id: "a", name: "A")], items: Array(movies.prefix(3)))
         try CatalogCache.save(snapshot, to: url)
-        let loaded = try XCTUnwrap(CatalogCache.load(from: url))
-        XCTAssertEqual(loaded.movies, snapshot.movies)
+        let loaded = try XCTUnwrap(CatalogCache.load(from: url, as: Movie.self))
+        XCTAssertEqual(loaded.items, snapshot.items)
         XCTAssertEqual(loaded.categories, snapshot.categories)
 
         try Data("lixo".utf8).write(to: url)
-        XCTAssertNil(CatalogCache.load(from: url))
+        XCTAssertNil(CatalogCache.load(from: url, as: Movie.self))
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) // corrompido é apagado
     }
 }

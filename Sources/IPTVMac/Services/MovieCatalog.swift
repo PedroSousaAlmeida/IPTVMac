@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-enum MovieSort: String, CaseIterable, Identifiable, Sendable {
+enum CatalogSort: String, CaseIterable, Identifiable, Sendable {
     case recent, name, rating
 
     var id: String { rawValue }
@@ -25,19 +25,21 @@ enum CatalogScope: Hashable, Sendable {
 ///
 /// Guarda as três ordenações pré-calculadas (como índices no array base), então trocar de
 /// ordenação, categoria ou busca é só um filtro linear: ~21k itens em poucos milissegundos.
-struct CatalogIndex: Sendable {
-    let movies: [Movie]
+struct CatalogIndex<Item: CatalogItem>: Sendable {
+    let items: [Item]
     let counts: [String: Int]
+    private let positionByID: [Int: Int]
     private let byRecent: [Int]
     private let byName: [Int]
     private let byRating: [Int]
 
-    init(movies input: [Movie]) {
-        // Alguns servidores repetem o mesmo stream_id; ForEach exige ids únicos.
+    init(items input: [Item]) {
+        // Alguns servidores repetem o mesmo id; ForEach exige ids únicos.
         var seen = Set<Int>()
         seen.reserveCapacity(input.count)
         let movies = input.filter { seen.insert($0.id).inserted }
-        self.movies = movies
+        self.items = movies
+        positionByID = Dictionary(uniqueKeysWithValues: movies.enumerated().map { ($1.id, $0) })
 
         var counts: [String: Int] = [:]
         for movie in movies { if let cat = movie.categoryID { counts[cat, default: 0] += 1 } }
@@ -60,9 +62,11 @@ struct CatalogIndex: Sendable {
         }
     }
 
-    var totalCount: Int { movies.count }
+    var totalCount: Int { items.count }
 
-    func filter(scope: CatalogScope, sort: MovieSort, query: String) -> [Movie] {
+    func item(id: Int) -> Item? { positionByID[id].map { items[$0] } }
+
+    func filter(scope: CatalogScope, sort: CatalogSort, query: String) -> [Item] {
         let order: [Int] = switch sort {
         case .recent: byRecent
         case .name: byName
@@ -71,10 +75,10 @@ struct CatalogIndex: Sendable {
         let tokens = Movie.normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
         let category: String? = if case .category(let id) = scope { id } else { nil }
 
-        var result: [Movie] = []
+        var result: [Item] = []
         result.reserveCapacity(category == nil && tokens.isEmpty ? order.count : 512)
         for i in order {
-            let movie = movies[i]
+            let movie = items[i]
             if let category, movie.categoryID != category { continue }
             if !tokens.isEmpty, !tokens.allSatisfy({ movie.searchKey.contains($0) }) { continue }
             result.append(movie)
@@ -83,16 +87,16 @@ struct CatalogIndex: Sendable {
     }
 }
 
-/// Estado da tela de filmes. Só estado de UI fica na main thread; rede, JSON, disco,
+/// Estado da tela de filmes ou de séries (`MovieCatalog` / `SeriesCatalog`). Só estado de UI fica na main thread; rede, JSON, disco,
 /// ordenação e filtro rodam em tasks separadas.
 ///
 /// Fluxo: mostra o cache em disco na hora → baixa a lista completa em background
-/// (`get_vod_streams` sem categoria, uma requisição só) → troca o índice e regrava o cache.
+/// (`get_vod_streams`/`get_series` sem categoria, uma requisição só) → troca o índice e regrava o cache.
 @MainActor
 @Observable
-final class MovieCatalog {
+final class MediaCatalog<Item: CatalogItem> {
     private(set) var categories: [VODCategory] = []
-    private(set) var visible: [Movie] = []
+    private(set) var visible: [Item] = []
     private(set) var counts: [String: Int] = [:]
     private(set) var totalCount = 0
     /// Já existe algum dado para mostrar (do cache ou da rede).
@@ -107,10 +111,10 @@ final class MovieCatalog {
     var scope: CatalogScope = .all {
         didSet { if scope != oldValue { applyFilter(debounced: false) } }
     }
-    var sort: MovieSort {
+    var sort: CatalogSort {
         didSet {
             guard sort != oldValue else { return }
-            UserDefaults.standard.set(sort.rawValue, forKey: Self.sortDefaultsKey)
+            UserDefaults.standard.set(sort.rawValue, forKey: Item.kind.sortDefaultsKey)
             applyFilter(debounced: false)
         }
     }
@@ -121,32 +125,37 @@ final class MovieCatalog {
 
     @ObservationIgnored private let client: XtreamClient
     @ObservationIgnored private let cacheURL: URL
-    @ObservationIgnored private var index: CatalogIndex?
+    @ObservationIgnored private var index: CatalogIndex<Item>?
     @ObservationIgnored private var filterTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
-    private static let sortDefaultsKey = "movies.sort"
-    static let debounce: Duration = .milliseconds(250)
+    static var debounce: Duration { .milliseconds(250) }
 
     init(client: XtreamClient, cacheDirectory: URL? = nil) {
         self.client = client
-        self.cacheURL = CatalogCache.fileURL(for: client.credentials, in: cacheDirectory)
-        self.sort = UserDefaults.standard.string(forKey: Self.sortDefaultsKey).flatMap(MovieSort.init) ?? .recent
+        self.cacheURL = CatalogCache.fileURL(for: client.credentials, kind: Item.kind, in: cacheDirectory)
+        self.sort = UserDefaults.standard.string(forKey: Item.kind.sortDefaultsKey).flatMap(CatalogSort.init) ?? .recent
     }
 
     func title(for scope: CatalogScope) -> String {
         switch scope {
-        case .all: "Todos os filmes"
-        case .category(let id): categories.first { $0.id == id }?.name ?? "Filmes"
+        case .all: Item.kind.allTitle
+        case .category(let id): categories.first { $0.id == id }?.name ?? Item.kind.section.title
         }
     }
+
+    /// Item pelo id no catálogo inteiro (ignora categoria e busca). O(1).
+    func item(id: Int) -> Item? { index?.item(id: id) }
+
+    /// Já começou a carregar (a seção foi aberta alguma vez).
+    var wasStarted: Bool { started }
 
     /// Chamar uma vez quando a tela aparece. Mostra o cache e atualiza em background.
     func start() async {
         guard !started else { return }
         started = true
         let url = cacheURL
-        if let cached = await Task.detached(priority: .userInitiated, operation: { CatalogCache.load(from: url) }).value {
+        if let cached = await Task.detached(priority: .userInitiated, operation: { CatalogCache.load(from: url, as: Item.self) }).value {
             await apply(cached)
         }
         await refresh()
@@ -159,9 +168,8 @@ final class MovieCatalog {
         defer { isRefreshing = false }
         do {
             // Rede e decode rodam fora da main thread (métodos nonisolated do XtreamClient).
-            async let categories = client.vodCategories()
-            async let movies = client.vodStreams()
-            let snapshot = CatalogSnapshot(savedAt: .now, categories: try await categories, movies: try await movies)
+            let (categories, items) = try await Item.fetchCatalog(using: client)
+            let snapshot = CatalogSnapshot(savedAt: .now, categories: categories, items: items)
             await apply(snapshot)
             refreshError = nil
 
@@ -179,8 +187,8 @@ final class MovieCatalog {
         }
     }
 
-    private func apply(_ snapshot: CatalogSnapshot) async {
-        let index = await Task.detached(priority: .userInitiated) { CatalogIndex(movies: snapshot.movies) }.value
+    private func apply(_ snapshot: CatalogSnapshot<Item>) async {
+        let index = await Task.detached(priority: .userInitiated) { CatalogIndex(items: snapshot.items) }.value
         // O cache pode terminar de indexar depois de um refresh: nunca troca dado novo por antigo.
         if let lastUpdated, snapshot.savedAt < lastUpdated { return }
         self.index = index
@@ -238,7 +246,10 @@ final class MovieCatalog {
         case is DecodingError:
             return "O servidor respondeu num formato inesperado."
         default:
-            return "Não foi possível carregar os filmes."
+            return Item.kind.genericError
         }
     }
 }
+
+typealias MovieCatalog = MediaCatalog<Movie>
+typealias SeriesCatalog = MediaCatalog<Series>

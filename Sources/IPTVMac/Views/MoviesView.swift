@@ -1,64 +1,241 @@
 import SwiftUI
 
+/// Tela principal (depois do login): seletor Filmes | Séries no topo da sidebar, lembrando a
+/// última escolha. O nome continua `MoviesView` porque é o que o `RootView` monta.
 struct MoviesView: View {
     let client: XtreamClient
     @Environment(SessionStore.self) private var session
-    @State private var catalog: MovieCatalog?
+    @State private var library: Library?
 
     var body: some View {
         Group {
-            if let catalog {
-                MoviesBrowser(catalog: catalog, client: client) { session.logout() }
+            if let library {
+                LibraryBrowser(library: library) { session.logout() }
+                    // Biblioteca nova (outra conta) = navegador novo: zera detalhes, player e caches de infos.
+                    .id(ObjectIdentifier(library))
             } else {
-                ProgressView()
+                Theme.velvet.ignoresSafeArea()
             }
         }
-        // Um catálogo por conta: se as credenciais mudarem, recria (e lê o cache da nova conta).
+        // Uma biblioteca por conta: se as credenciais mudarem, recria (e lê o cache da nova conta).
         .task(id: client.credentials) {
-            let catalog = MovieCatalog(client: client)
-            self.catalog = catalog
-            await catalog.start()
+            library?.cancelLoads()
+            library = Library(client: client)
         }
     }
 }
 
-private struct MoviesBrowser: View {
-    @Bindable var catalog: MovieCatalog
+/// Catálogos e caches de detalhes de uma conta. Cada seção só começa a carregar quando é aberta.
+@MainActor
+final class Library {
     let client: XtreamClient
+    let movies: MovieCatalog
+    let series: SeriesCatalog
+    let movieInfo: MovieInfoStore
+    let seriesInfo: SeriesInfoStore
+    /// Histórico da conta (continuar assistindo / já vi). Mesmo hash do cache: nunca a senha.
+    let watch: WatchStore
+    private var loads: [Task<Void, Never>] = []
+
+    init(client: XtreamClient) {
+        self.client = client
+        movies = MovieCatalog(client: client)
+        series = SeriesCatalog(client: client)
+        movieInfo = MovieInfoStore(client: client)
+        seriesInfo = SeriesInfoStore(client: client)
+        watch = WatchStore(accountKey: CatalogCache.key(for: client.credentials))
+        watch.reload()
+    }
+
+    /// Task própria (não a `.task` da View): trocar de seção no meio do download não cancela a
+    /// primeira carga, que só acontece uma vez.
+    func start(_ section: LibrarySection) {
+        switch section {
+        case .movies: guard !movies.wasStarted else { return }; let c = movies; loads.append(Task { await c.start() })
+        case .series: guard !series.wasStarted else { return }; let c = series; loads.append(Task { await c.start() })
+        }
+    }
+
+    /// "Atualizar agora" das Configurações: atualiza o que já foi aberto.
+    func refreshStarted() {
+        if movies.wasStarted { let c = movies; Task { await c.refresh() } }
+        if series.wasStarted { let c = series; Task { await c.refresh() } }
+    }
+
+    func cancelLoads() {
+        loads.forEach { $0.cancel() }
+        loads = []
+    }
+}
+
+/// Seção visível + player por cima da janela inteira.
+private struct LibraryBrowser: View {
+    let library: Library
     let onLogout: () -> Void
 
-    @State private var playing: Movie?
-    @State private var selectedID: Movie.ID?
-    @State private var columnCount = 1
-    @FocusState private var gridFocused: Bool
+    @Environment(SessionStore.self) private var session
+    @AppStorage("library.section") private var section: LibrarySection = .movies
+    /// O que está tocando por cima de sidebar e grade.
+    @State private var playing: Playback?
+    @State private var iinaError: String?
 
-    private static let minCellWidth: CGFloat = 150
-    private static let spacing: CGFloat = 16
-    private static let padding: CGFloat = 16
+    private var client: XtreamClient { library.client }
 
     var body: some View {
+        ZStack {
+            browser
+                .allowsHitTesting(playing == nil)
+                .accessibilityHidden(playing != nil)
+
+            if let playing {
+                // Por cima de sidebar e grade, sem toolbar. Sair volta para detalhes ou grade.
+                PlayerView(playback: playing, watchStore: library.watch) {
+                    self.playing = nil
+                    library.watch.reload() // capas, faixa e detalhes com o progresso novo
+                }
+                    .id(playing.id)
+                    .zIndex(1)
+            }
+        }
+        .toolbar(playing == nil ? .automatic : .hidden, for: .windowToolbar)
+        .onChange(of: section, initial: true) { library.start(section) }
+        .onChange(of: session.catalogRefreshRequest) { library.refreshStarted() }
+        .onDisappear { library.cancelLoads() }
+        .alert(
+            "Não foi possível abrir no IINA",
+            isPresented: Binding(get: { iinaError != nil }, set: { if !$0 { iinaError = nil } }),
+            presenting: iinaError
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
+    }
+
+    @ViewBuilder
+    private var browser: some View {
+        switch section {
+        case .movies:
+            CatalogBrowser(catalog: library.movies, section: $section, watch: library.watch,
+                           isPlaying: playing != nil, onLogout: onLogout,
+                           quickPlay: { movie, startAt in play(moviePlayback(movie, startAt: startAt)) }) { movie, _ in
+                let progress = library.watch.progress(for: WatchKey(kind: .movie, id: movie.id))
+                MovieDetailView(movie: movie, store: library.movieInfo, progress: progress,
+                                onPlay: { play(moviePlayback(movie, startAt: $0)) },
+                                onOpenInIINA: { openInIINA(client.streamURL(for: movie)) },
+                                onToggleWatched: { library.watch.setWatched(movie, !(progress?.watched ?? false)) })
+            }
+        case .series:
+            CatalogBrowser(catalog: library.series, section: $section, watch: library.watch,
+                           isPlaying: playing != nil, onLogout: onLogout, quickPlay: nil) { series, resume in
+                SeriesDetailView(series: series, store: library.seriesInfo, client: client,
+                                 watch: library.watch, resume: resume,
+                                 onPlay: { play($0) },
+                                 onOpenInIINA: { openInIINA($0) })
+            }
+        }
+    }
+
+    /// A URL (com a senha) é montada na hora e só vive em memória, no player.
+    private func moviePlayback(_ movie: Movie, startAt: Double?) -> Playback {
+        let context = WatchContext(key: WatchKey(kind: .movie, id: movie.id), title: movie.name,
+                                   posterURL: movie.posterURL, seriesID: nil, startAt: startAt)
+        return Playback(title: movie.name, url: client.streamURL(for: movie), watch: context)
+    }
+
+    private func play(_ playback: Playback) {
+        // Enter/duplo clique repetido enquanto já toca não reinicia o player.
+        guard playing == nil else { return }
+        // Preferência "sempre abrir no IINA": não passa pelo player embutido, então não grava histórico.
+        if PlayerPreferences.current.alwaysOpenInIINA {
+            openInIINA(playback.url)
+        } else {
+            playing = playback
+        }
+    }
+
+    private func openInIINA(_ url: URL) {
+        Task { iinaError = await IINALauncher.open(url) }
+    }
+}
+
+private enum BrowserLayout {
+    static let minCellWidth: CGFloat = 160
+    static let spacing: CGFloat = 20
+    static let padding: CGFloat = Theme.gutter
+    static let newestCount = 21
+    static let topAnchor = "grid-top"
+}
+
+/// Sidebar de categorias + grade + detalhes, igual para filmes e séries.
+private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
+    @Bindable var catalog: MediaCatalog<Item>
+    @Binding var section: LibrarySection
+    let watch: WatchStore
+    let isPlaying: Bool
+    let onLogout: () -> Void
+    /// Duplo clique/Assistir direto da grade (filmes), com a posição de onde retomar.
+    /// nil (séries): abre os detalhes.
+    let quickPlay: ((Item, Double?) -> Void)?
+    /// Detalhes do item; o pedido de retomada vem da faixa "Continuar assistindo" (episódio).
+    @ViewBuilder let detailView: (Item, ResumeRequest?) -> Detail
+
+    @State private var selectedID: Item.ID?
+    /// Filme com os detalhes abertos (a grade fica montada por baixo: rolagem e seleção ficam).
+    @State private var detail: Item?
+    @State private var resumeRequest: ResumeRequest?
+    @State private var columnCount = 1
+    /// Os mais novos do catálogo inteiro (destaque + prateleira), e de qual versão do catálogo vieram.
+    @State private var newest: [Item] = []
+    @State private var newestFrom: Date?
+    @FocusState private var gridFocused: Bool
+
+    private static var minCellWidth: CGFloat { BrowserLayout.minCellWidth }
+    private static var spacing: CGFloat { BrowserLayout.spacing }
+    private static var padding: CGFloat { BrowserLayout.padding }
+    private static var newestCount: Int { BrowserLayout.newestCount }
+
+    var body: some View {
+        browser
+            .onChange(of: isPlaying) { if !isPlaying, detail == nil { gridFocused = true } }
+    }
+
+    private var browser: some View {
         NavigationSplitView {
             sidebar
         } detail: {
-            grid
-                .overlay { emptyState }
-                .searchable(text: $catalog.query, placement: .toolbar, prompt: "Buscar filme")
-                .onSubmit(of: .search) {
-                    // Enter na busca leva o foco para a grade, já no primeiro resultado
-                    // (depois de aplicar o filtro, sem esperar o debounce).
-                    Task {
-                        await catalog.commitSearch()
-                        selectedID = catalog.visible.first?.id
-                        gridFocused = true
-                    }
+            ZStack {
+                grid
+                    .background(Theme.velvet)
+                    .overlay { emptyState }
+                    // Escondida, não desmontada: ao voltar dos detalhes a rolagem está onde ficou.
+                    .opacity(detail == nil ? 1 : 0)
+                    .allowsHitTesting(detail == nil)
+                    .accessibilityHidden(detail != nil)
+
+                if let detail {
+                    detailView(detail, resumeRequest)
+                        .id(detail.id)
+                        .transition(.opacity)
                 }
-                .navigationTitle(catalog.title(for: catalog.scope))
-                .navigationSubtitle(subtitle)
-                .toolbar { detailToolbar }
+            }
+            .searchable(text: $catalog.query, placement: .toolbar, prompt: Item.kind.searchPrompt)
+            .onSubmit(of: .search) {
+                // Enter na busca leva o foco para a grade, já no primeiro resultado
+                // (depois de aplicar o filtro, sem esperar o debounce).
+                Task {
+                    await catalog.commitSearch()
+                    closeDetail(select: false)
+                    selectedID = catalog.visible.first?.id
+                    gridFocused = true
+                }
+            }
+            .navigationTitle(detail?.name ?? catalog.title(for: catalog.scope))
+            .toolbar { detailToolbar }
         }
-        .sheet(item: $playing) { movie in
-            PlayerView(movie: movie, url: client.streamURL(for: movie))
-        }
+        .tint(Theme.tungsten)
+        .task(id: newestSourceKey) { await computeNewest() }
+        // Trocar de categoria ou buscar volta para a grade.
+        .onChange(of: catalog.scope) { closeDetail(select: false) }
+        .onChange(of: catalog.query) { closeDetail(select: false) }
     }
 
     // MARK: Sidebar
@@ -68,49 +245,113 @@ private struct MoviesBrowser: View {
             get: { catalog.scope },
             set: { catalog.scope = $0 ?? .all }
         )) {
-            Label("Todos os filmes", systemImage: "film.stack")
-                .badge(catalog.totalCount)
+            SidebarRow(title: Item.kind.allTitle, symbol: Item.kind.section == .movies ? "film.stack" : "tv",
+                       count: catalog.hasData ? catalog.totalCount : nil)
                 .tag(CatalogScope.all)
 
             if !catalog.categories.isEmpty {
                 Section("Categorias") {
                     ForEach(catalog.categories) { category in
-                        Text(category.name)
-                            .badge(catalog.counts[category.id] ?? 0)
+                        SidebarRow(title: category.name,
+                                   symbol: CategoryIcon.symbol(for: category.name),
+                                   count: catalog.counts[category.id] ?? 0)
                             .tag(CatalogScope.category(category.id))
                     }
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { sectionPicker }
         .navigationTitle("Categorias")
-        .navigationSplitViewColumnWidth(min: 200, ideal: 240)
-        .toolbar { Button("Sair", action: onLogout) }
+        .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+        .toolbar {
+            SettingsButton()
+            Button("Sair", systemImage: "rectangle.portrait.and.arrow.right", action: onLogout)
+                .help("Sair desta conta")
+        }
+    }
+
+    /// Navegação de topo: Filmes | Séries (⌘1 / ⌘2).
+    private var sectionPicker: some View {
+        Picker("Seção", selection: $section) {
+            ForEach(LibrarySection.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background {
+            // Atalhos de teclado para as seções (botões invisíveis).
+            ZStack {
+                Button("Filmes") { section = .movies }.keyboardShortcut("1", modifiers: .command)
+                Button("Séries") { section = .series }.keyboardShortcut("2", modifiers: .command)
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     // MARK: Grade
+
+    /// Destaque e prateleira só na vitrine: "Todos os filmes"/"Todas as séries" sem busca.
+    private var showsMarquee: Bool {
+        catalog.scope == .all && catalog.query.isEmpty && !newest.isEmpty
+    }
 
     private var grid: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 Color.clear.frame(height: 0).id(Self.topAnchor)
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: Self.minCellWidth, maximum: 230), spacing: Self.spacing)],
-                    spacing: 20
-                ) {
-                    ForEach(catalog.visible) { movie in
-                        // Sem `.id()` aqui: o id do ForEach já serve ao scrollTo, e `.id` extra atrapalha o lazy.
-                        PosterCell(movie: movie, isSelected: movie.id == selectedID)
-                            .onTapGesture(count: 2) { playing = movie }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                selectedID = movie.id
-                                gridFocused = true
-                            })
-                            .contextMenu {
-                                Button("Reproduzir") { playing = movie }
-                            }
+                VStack(alignment: .leading, spacing: 0) {
+                    if showsContinue {
+                        ContinueShelf(items: continueItems,
+                                      onResume: { resume($0, restart: false) },
+                                      onRestart: { resume($0, restart: true) },
+                                      onRemove: { watch.removeFromContinue($0) })
+                        .padding(.top, 24)
+                        .padding(.bottom, showsMarquee ? 4 : 12)
                     }
+                    if showsMarquee, let first = newest.first {
+                        FeaturedHero(movie: first, onOpen: { openDetail(first) },
+                                     onPlay: quickPlay == nil ? nil : { play(first) })
+                        if newest.count > 4 {
+                            PosterShelf(title: Item.kind.shelfTitle, movies: Array(newest.dropFirst()),
+                                        progress: { watch.badge(for: $0) },
+                                        onOpen: { openDetail($0) }, onPlay: quickPlay == nil ? nil : { play($0) },
+                                        menu: { watchMenu($0) })
+                            .padding(.bottom, 36)
+                        }
+                    }
+
+                    if catalog.hasData { gridHeader }
+
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: Self.minCellWidth, maximum: 230), spacing: Self.spacing)],
+                        spacing: 26
+                    ) {
+                        ForEach(catalog.visible) { movie in
+                            // Sem `.id()` aqui: o id do ForEach já serve ao scrollTo, e `.id` extra atrapalha o lazy.
+                            PosterCell(movie: movie, isSelected: movie.id == selectedID,
+                                       progress: watch.badge(for: movie))
+                                // Duplo clique toca; o simples abre os detalhes (depois de descartar o duplo).
+                                .gesture(TapGesture(count: 2).onEnded { play(movie) }
+                                    .exclusively(before: TapGesture().onEnded { openDetail(movie) }))
+                                // Seleção na hora, sem esperar o intervalo do duplo clique.
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    selectedID = movie.id
+                                    gridFocused = true
+                                })
+                                .contextMenu {
+                                    Button("Ver detalhes") { openDetail(movie) }
+                                    if quickPlay != nil { Button("Assistir") { play(movie) } }
+                                    watchMenu(movie)
+                                }
+                        }
+                    }
+                    .padding(.horizontal, Self.padding)
+                    .padding(.bottom, Self.padding)
                 }
-                .padding(Self.padding)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 let usable = width - Self.padding * 2 + Self.spacing
@@ -120,8 +361,8 @@ private struct MoviesBrowser: View {
             .focused($gridFocused)
             .focusEffectDisabled()
             .onKeyPress(.return) {
-                guard let movie = selectedMovie else { return .ignored }
-                playing = movie
+                guard detail == nil, !isPlaying, let movie = selectedMovie else { return .ignored }
+                openDetail(movie)
                 return .handled
             }
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
@@ -132,9 +373,107 @@ private struct MoviesBrowser: View {
         }
     }
 
-    private static let topAnchor = "grid-top"
+    /// Título da seção: grande (cartela) quando não há destaque acima; menor sob o destaque.
+    private var gridHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(catalog.title(for: catalog.scope))
+                .font(showsMarquee ? Theme.title : Theme.display)
+                .foregroundStyle(Theme.screen)
+                .lineLimit(1)
+            Text(countText)
+                .font(Theme.meta)
+                .monospacedDigit()
+                .foregroundStyle(Theme.dim)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Self.padding)
+        .padding(.top, showsMarquee ? 0 : 30)
+        .padding(.bottom, 18)
+    }
 
-    private var selectedMovie: Movie? {
+    private var countText: String {
+        let count = catalog.visible.count
+        if !catalog.query.isEmpty {
+            return count == 1 ? "1 resultado" : "\(count.formatted()) resultados"
+        }
+        return Item.kind.countText(count)
+    }
+
+    private static var topAnchor: String { BrowserLayout.topAnchor }
+
+    // MARK: Navegação (grade → detalhes → player)
+
+    private func openDetail(_ movie: Item, resume: ResumeRequest? = nil) {
+        guard !isPlaying else { return }
+        resumeRequest = resume
+        selectedID = movie.id
+        gridFocused = false
+        withAnimation(.easeOut(duration: 0.15)) { detail = movie }
+    }
+
+    /// Volta para a grade com o filme dos detalhes selecionado (a rolagem não mudou).
+    private func closeDetail(select: Bool = true) {
+        guard let current = detail else { return }
+        if select { selectedID = current.id }
+        withAnimation(.easeOut(duration: 0.15)) { detail = nil }
+        resumeRequest = nil
+        gridFocused = true
+    }
+
+    /// Duplo clique: toca direto (filmes) ou abre os detalhes (séries, que escolhem o episódio lá).
+    private func play(_ movie: Item) {
+        guard let quickPlay else { openDetail(movie); return }
+        guard !isPlaying else { return }
+        if detail == nil { selectedID = movie.id }
+        gridFocused = false
+        let progress = watch.badge(for: movie)
+        quickPlay(movie, progress?.isResumable == true ? progress?.position : nil)
+    }
+
+    // MARK: Continuar assistindo / já vi
+
+    /// Faixa só na vitrine (sem categoria nem busca) e se houver algo.
+    private var showsContinue: Bool {
+        catalog.scope == .all && catalog.query.isEmpty && !continueItems.isEmpty
+    }
+
+    private var continueItems: [WatchProgress] { watch.continueItems(for: Item.kind.section) }
+
+    /// Filme: toca direto (retomando ou do início). Episódio: abre a série e o detalhe toca o episódio.
+    private func resume(_ progress: WatchProgress, restart: Bool) {
+        guard !isPlaying else { return }
+        switch progress.key.kind {
+        case .movie:
+            guard let quickPlay, let item = catalog.item(id: progress.key.id) else { return }
+            gridFocused = false
+            quickPlay(item, restart ? nil : progress.position)
+        case .episode:
+            guard let seriesID = progress.seriesID, let item = catalog.item(id: seriesID) else { return }
+            openDetail(item, resume: ResumeRequest(episodeID: progress.key.id,
+                                                   startAt: restart ? nil : progress.position))
+        }
+    }
+
+    @ViewBuilder
+    private func watchMenu(_ item: Item) -> some View {
+        let progress = watch.badge(for: item)
+        if let movie = item as? Movie {
+            Divider()
+            if progress?.watched == true {
+                Button("Marcar como não visto") { watch.setWatched(movie, false) }
+            } else {
+                Button("Marcar como visto") { watch.setWatched(movie, true) }
+            }
+            if let progress, progress.isResumable {
+                Button("Remover de Continuar assistindo") { watch.removeFromContinue(progress) }
+            }
+        } else if progress != nil {
+            Divider()
+            Button("Remover de Continuar assistindo") { watch.removeFromContinue(seriesID: item.id) }
+        }
+    }
+
+    private var selectedMovie: Item? {
         guard let selectedID else { return nil }
         return catalog.visible.first { $0.id == selectedID }
     }
@@ -155,52 +494,79 @@ private struct MoviesBrowser: View {
         return .handled
     }
 
+    // MARK: Mais novos
+
+    /// Só quando `visible` é o catálogo inteiro (todos, sem busca, filtro aplicado):
+    /// a chave é a versão do catálogo. Fora disso é nil e a lista anterior fica guardada.
+    private var newestSourceKey: Date? {
+        guard catalog.hasData, catalog.scope == .all, catalog.query.isEmpty, !catalog.isFiltering else { return nil }
+        return catalog.lastUpdated
+    }
+
+    private func computeNewest() async {
+        guard let key = newestSourceKey, key != newestFrom else { return }
+        let movies = catalog.visible
+        let count = Self.newestCount
+        // Ordenar 21 mil itens fora da main thread.
+        let result = await Task.detached(priority: .utility) {
+            movies.filter { $0.added != nil }
+                .sorted { ($0.added ?? .distantPast) > ($1.added ?? .distantPast) }
+                .prefix(count)
+        }.value
+        guard !Task.isCancelled else { return }
+        newest = Array(result)
+        newestFrom = key
+    }
+
     // MARK: Estados vazios / erro
 
     @ViewBuilder
     private var emptyState: some View {
         if !catalog.hasData {
             if let error = catalog.refreshError {
-                ContentUnavailableView {
-                    Label("Não foi possível carregar os filmes", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
+                CinemaEmptyState(symbol: "wifi.exclamationmark",
+                                 title: Item.kind.loadFailedTitle,
+                                 message: error) {
                     Button("Tentar de novo") { Task { await catalog.refresh() } }
+                        .buttonStyle(TungstenButtonStyle())
                         .keyboardShortcut(.defaultAction)
                         .disabled(catalog.isRefreshing)
                 }
+                .background(Theme.velvet)
             } else {
-                ProgressView("Carregando filmes…")
+                SkeletonGrid(minCellWidth: Self.minCellWidth, spacing: Self.spacing,
+                             label: "Carregando \(Item.kind.plural)")
+                    .background(Theme.velvet)
             }
         } else if catalog.visible.isEmpty && !catalog.isFiltering {
             if !catalog.query.isEmpty {
-                ContentUnavailableView {
-                    Label("Nenhum resultado para “\(catalog.query)”", systemImage: "magnifyingglass")
-                } description: {
-                    Text(catalog.scope == .all ? "Confira a ortografia ou tente outro termo."
-                                               : "Nada nesta categoria.")
-                } actions: {
+                CinemaEmptyState(symbol: "magnifyingglass",
+                                 title: "Nada encontrado para “\(catalog.query)”",
+                                 message: catalog.scope == .all ? "Confira a ortografia ou tente outro termo."
+                                                                : "Nada nesta categoria com esse nome.") {
                     if catalog.scope != .all {
-                        Button("Buscar em todos os filmes") { catalog.scope = .all }
+                        Button(Item.kind.searchAllButton) { catalog.scope = .all }
+                            .buttonStyle(TungstenButtonStyle())
                     }
                 }
             } else {
-                ContentUnavailableView("Nenhum filme nesta categoria", systemImage: "film")
+                CinemaEmptyState(symbol: Item.kind.symbol, title: Item.kind.emptyCategory,
+                                 message: "Escolha outra categoria na barra lateral.")
             }
         }
     }
 
     // MARK: Toolbar
 
-    private var subtitle: String {
-        guard catalog.hasData else { return "" }
-        let count = catalog.visible.count
-        return count == 1 ? "1 filme" : "\(count.formatted()) filmes"
-    }
-
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            if detail != nil {
+                Button("Voltar", systemImage: "chevron.left") { closeDetail() }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Voltar para a lista (Esc)")
+            }
+        }
         ToolbarItem {
             if catalog.isRefreshing {
                 ProgressView()
@@ -223,7 +589,7 @@ private struct MoviesBrowser: View {
         ToolbarItem {
             Menu {
                 Picker("Ordenar por", selection: $catalog.sort) {
-                    ForEach(MovieSort.allCases) { Text($0.title).tag($0) }
+                    ForEach(CatalogSort.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.inline)
             } label: {
@@ -239,66 +605,100 @@ private struct MoviesBrowser: View {
     }
 }
 
+/// Pedido da faixa "Continuar assistindo" para o detalhe da série tocar um episódio ao abrir.
+struct ResumeRequest: Equatable {
+    let id = UUID()
+    let episodeID: Int
+    let startAt: Double?
+}
+
+// MARK: - Sidebar
+
+private struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    let count: Int?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(title, systemImage: symbol)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if let count {
+                Text(count.formatted())
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
 // MARK: - Célula
 
-struct PosterCell: View {
-    let movie: Movie
+struct PosterCell<Item: CatalogItem>: View {
+    let movie: Item
     var isSelected = false
+    /// Do mapa em memória do `WatchStore` (nunca consulta ao banco por célula).
+    var progress: WatchProgress?
 
     @State private var image: NSImage?
     @State private var loadedURL: URL?
     @State private var hovering = false
 
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.posterRadius) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(2 / 3, contentMode: .fit)
-                .overlay { poster }
-                .overlay(alignment: .topTrailing) { ratingBadge }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 3)
+                    PosterArt(image: image, title: movie.name,
+                              isLoading: movie.posterURL != nil && loadedURL != movie.posterURL,
+                              symbol: Item.kind.symbol)
                 }
-                .shadow(color: .black.opacity(hovering ? 0.35 : 0), radius: hovering ? 8 : 0, y: hovering ? 4 : 0)
-                .scaleEffect(hovering ? 1.03 : 1)
+                .overlay(alignment: .topTrailing) { ratingBadge }
+                .overlay(alignment: .topLeading) { if progress?.watched == true { WatchedBadge() } }
+                .overlay(alignment: .bottom) {
+                    if let progress, progress.isResumable { ProgressStrip(fraction: progress.fraction) }
+                }
+                .overlay { sheen }
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(borderColor, lineWidth: isSelected ? 2.5 : 1)
+                }
+                // Sombra só na célula sob o mouse (no máximo uma por vez), nunca em todas.
+                .background {
+                    if hovering {
+                        shape.fill(.black).shadow(color: .black.opacity(0.5), radius: 14, y: 8)
+                    }
+                }
+                .scaleEffect(hovering ? 1.04 : 1)
 
             Text(movie.name)
-                .font(.callout)
+                .font(Theme.posterTitle)
                 .lineLimit(2, reservesSpace: true)
-                .foregroundStyle(hovering || isSelected ? .primary : .secondary)
+                .foregroundStyle(hovering || isSelected ? Theme.screen : Theme.dim)
         }
         .contentShape(Rectangle())
+        .zIndex(hovering ? 1 : 0)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.14), value: hovering)
         // `.task` é cancelada quando a célula sai da tela: a requisição da capa é cancelada junto.
         .task(id: movie.posterURL) { await loadPoster() }
     }
 
-    @ViewBuilder
-    private var poster: some View {
-        if let image {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFill()
-                .transition(.opacity)
-        } else {
-            ZStack {
-                Rectangle().fill(.quaternary)
-                VStack(spacing: 8) {
-                    Image(systemName: "film").font(.largeTitle)
-                    if movie.posterURL == nil || loadedURL == movie.posterURL {
-                        // Sem capa (ou falhou): mostra o título no lugar.
-                        Text(movie.name)
-                            .font(.caption)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(4)
-                            .padding(.horizontal, 8)
-                    }
-                }
-                .foregroundStyle(.secondary)
-            }
-        }
+    private var borderColor: Color {
+        if isSelected { return Theme.tungsten }
+        if hovering { return Theme.tungsten.opacity(0.45) }
+        return Theme.screen.opacity(0.07)
+    }
+
+    /// Brilho de luz de projetor batendo na capa no hover (gradiente simples, sem blur).
+    private var sheen: some View {
+        LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .topLeading, endPoint: .center)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -306,12 +706,12 @@ struct PosterCell: View {
         if let rating = movie.displayRating {
             Label(rating.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill")
                 .labelStyle(RatingLabelStyle())
-                .font(.caption2.weight(.semibold))
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(.black.opacity(0.65), in: Capsule())
+                .background(.black.opacity(0.62), in: Capsule())
                 .padding(6)
         }
     }
@@ -324,14 +724,5 @@ struct PosterCell: View {
         guard !Task.isCancelled else { return }
         loadedURL = url
         withAnimation(.easeIn(duration: 0.15)) { image = loaded }
-    }
-}
-
-private struct RatingLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 2) {
-            configuration.icon.foregroundStyle(.yellow)
-            configuration.title
-        }
     }
 }

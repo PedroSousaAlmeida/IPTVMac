@@ -31,7 +31,7 @@ struct LoginView: View {
 
     var body: some View {
         ZStack {
-            LoginBackdrop()
+            CurtainBackdrop()
             ScrollView {
                 card
                     .frame(width: 420)
@@ -42,7 +42,17 @@ struct LoginView: View {
             .scrollIndicators(.never)
             .defaultScrollAnchor(.center)
         }
+        // A entrada da sala é sempre escura (cortina), mesmo com o macOS em modo claro.
+        .environment(\.colorScheme, .dark)
+        .tint(Theme.tungsten)
+        // Vindo do logout a tela é recriada (campos limpos). O foco vai para o link mesmo que a
+        // janela ainda esteja virando a principal (logout feito pela janela de Configurações).
+        .defaultFocus($focus, .link)
         .onAppear { focus = .link }
+        .task {
+            try? await Task.sleep(for: .milliseconds(150))
+            if focus == nil { focus = .link }
+        }
         .onChange(of: focus) { old, _ in
             // Saiu do campo do link: extrai credenciais de qualquer forma.
             if old == .link { absorbCredentialsFromLink() }
@@ -76,17 +86,20 @@ struct LoginView: View {
 
             Label("O login fica guardado no Keychain do macOS.", systemImage: "lock.fill")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.dim.opacity(0.8))
         }
-        .padding(.horizontal, 32)
-        .padding(.top, 32)
+        .padding(.horizontal, 34)
+        .padding(.top, 34)
         .padding(.bottom, 22)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Theme.velvet.opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+            // Fio de luz no topo do cartão, como a borda iluminada pela cabine de projeção.
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [Theme.tungsten.opacity(0.45), .white.opacity(0.06)],
+                                             startPoint: .top, endPoint: .bottom),
+                              lineWidth: 0.75)
         }
-        .shadow(color: .black.opacity(0.18), radius: 32, y: 14)
+        .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
         .onSubmit(submit)
         .animation(.snappy(duration: 0.25), value: showsCredentialFields)
         .animation(.snappy(duration: 0.25), value: error)
@@ -96,12 +109,13 @@ struct LoginView: View {
     private var header: some View {
         VStack(spacing: 12) {
             AppGlyph()
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 Text("IPTVMac")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .font(.system(size: 32, weight: .bold, design: .serif))
+                    .foregroundStyle(Theme.screen)
                 Text("Entre com os dados do seu provedor IPTV")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.dim)
             }
         }
         .accessibilityElement(children: .combine)
@@ -221,16 +235,13 @@ struct LoginView: View {
         Button(action: submit) {
             HStack(spacing: 8) {
                 if isLoading {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).tint(Theme.onTungsten)
                 }
                 Text(isLoading ? "Conectando…" : "Entrar")
                     .fontWeight(.semibold)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 2)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+        .buttonStyle(TungstenButtonStyle(fullWidth: true))
         .disabled(!canSubmit)
         .keyboardShortcut(.defaultAction)
     }
@@ -295,7 +306,7 @@ private struct LoginField<Content: View, Trailing: View>: View {
         HStack(spacing: 10) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isFocused ? Color.accentColor : .secondary)
+                .foregroundStyle(isFocused ? Theme.tungsten : Theme.dim)
                 .frame(width: 18)
             content
                 .textFieldStyle(.plain)
@@ -304,11 +315,10 @@ private struct LoginField<Content: View, Trailing: View>: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.65),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(Theme.velvetRaised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(isFocused ? Color.accentColor.opacity(0.8) : Color(nsColor: .separatorColor),
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isFocused ? Theme.tungsten.opacity(0.85) : .white.opacity(0.08),
                               lineWidth: isFocused ? 1.5 : 0.5)
         }
         .animation(.easeOut(duration: 0.12), value: isFocused)
@@ -372,40 +382,67 @@ private struct LoginErrorBanner: View {
     }
 }
 
-/// "Ícone" do app desenhado com SF Symbol: squircle com degradê de sala de cinema.
-private struct AppGlyph: View {
+/// "Ícone" do app: um facho de projetor (tungstênio) sobre veludo.
+struct AppGlyph: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 17, style: .continuous)
-            .fill(LinearGradient(colors: [Color(red: 1.0, green: 0.42, blue: 0.30),
-                                          Color(red: 0.80, green: 0.16, blue: 0.40),
-                                          Color(red: 0.42, green: 0.12, blue: 0.52)],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(LinearGradient(colors: [Theme.curtain, Color(hex: 0x2A0E16)],
+                                 startPoint: .top, endPoint: .bottom))
             .overlay {
-                RoundedRectangle(cornerRadius: 17, style: .continuous)
-                    .strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Theme.tungsten.opacity(0.35), lineWidth: 0.75)
             }
             .overlay {
-                Image(systemName: "play.tv.fill")
-                    .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Theme.tungsten)
+                    .offset(x: 2)
             }
-            .frame(width: 72, height: 72)
-            .shadow(color: Color(red: 0.80, green: 0.16, blue: 0.40).opacity(0.35), radius: 14, y: 6)
+            .frame(width: 64, height: 64)
             .accessibilityHidden(true)
     }
 }
 
-/// Fundo da janela: cor nativa com dois brilhos suaves nas cores do ícone.
-private struct LoginBackdrop: View {
+/// Fundo do login: cortina de veludo com pregas e o facho do projetor vindo de cima.
+/// Desenhado uma vez em `Canvas` (estático, sem animação nem blur).
+struct CurtainBackdrop: View {
     var body: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            RadialGradient(colors: [Color(red: 1.0, green: 0.42, blue: 0.30).opacity(0.18), .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 520)
-            RadialGradient(colors: [Color(red: 0.42, green: 0.12, blue: 0.52).opacity(0.20), .clear],
-                           center: .bottomTrailing, startRadius: 0, endRadius: 560)
+        Canvas { context, size in
+            let full = CGRect(origin: .zero, size: size)
+            context.fill(Path(full), with: .color(Color(hex: 0x12080C)))
+
+            // Pregas: faixas verticais com degradê claro→escuro→claro, larguras variando um pouco.
+            let widths: [CGFloat] = [1.0, 0.8, 1.15, 0.9, 1.05, 0.85, 1.2, 0.95]
+            let base = max(size.width / 14, 60)
+            var x: CGFloat = 0
+            var i = 0
+            while x < size.width {
+                let w = base * widths[i % widths.count]
+                let fold = CGRect(x: x, y: 0, width: w, height: size.height)
+                context.fill(Path(fold), with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: Color(hex: 0x3A0C18), location: 0),
+                        .init(color: Color(hex: 0x6E1527), location: 0.45),
+                        .init(color: Color(hex: 0x2A0811), location: 1),
+                    ]),
+                    startPoint: CGPoint(x: fold.minX, y: 0),
+                    endPoint: CGPoint(x: fold.maxX, y: 0)))
+                x += w
+                i += 1
+            }
+
+            // Escurece em baixo (chão da sala) e nas bordas.
+            context.fill(Path(full), with: .linearGradient(
+                Gradient(colors: [.black.opacity(0.15), .black.opacity(0.55), .black.opacity(0.9)]),
+                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+
+            // Facho do projetor: cone de luz quente de cima para o centro.
+            context.fill(Path(full), with: .radialGradient(
+                Gradient(colors: [Color(hex: 0xF2B65A).opacity(0.28), .clear]),
+                center: CGPoint(x: size.width / 2, y: -size.height * 0.1),
+                startRadius: 0, endRadius: max(size.width, size.height) * 0.7))
         }
         .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }

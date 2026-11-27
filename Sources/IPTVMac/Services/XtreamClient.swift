@@ -1,6 +1,6 @@
 import Foundation
 
-/// Cliente da API Xtream Codes (player_api.php). Só a parte de filmes (VOD).
+/// Cliente da API Xtream Codes (player_api.php): filmes (VOD) e séries.
 struct XtreamClient: Sendable {
     let credentials: Credentials
     /// Sessão efêmera: a query leva usuário e senha, então nada de URLCache/cookies em disco.
@@ -30,6 +30,14 @@ struct XtreamClient: Sendable {
         return list.elements
     }
 
+    /// Detalhes de um filme (sinopse, elenco, backdrop...). Resposta sem dados vira `MovieInfo.empty`.
+    /// Decodifica fora da main thread (método nonisolated).
+    func vodInfo(id: Int) async throws -> MovieInfo {
+        let response: VODInfoResponse = try await get(action: "get_vod_info",
+                                                      extra: [.init(name: "vod_id", value: String(id))])
+        return response.info
+    }
+
     /// URL de reprodução: {server}/movie/{user}/{pass}/{id}.{ext}
     func streamURL(for movie: Movie) -> URL {
         let ext = movie.containerExtension ?? "mp4"
@@ -38,6 +46,34 @@ struct XtreamClient: Sendable {
             .appending(component: credentials.username)
             .appending(component: credentials.password)
             .appending(component: "\(movie.id).\(ext)")
+    }
+
+    // MARK: Séries
+
+    func seriesCategories() async throws -> [VODCategory] {
+        let list: LossyArray<VODCategory> = try await get(action: "get_series_categories")
+        return list.elements
+    }
+
+    /// Lista completa de séries (uma requisição; filtro de categoria é local, como nos filmes).
+    func series() async throws -> [Series] {
+        let list: LossyArray<Series> = try await get(action: "get_series")
+        return list.elements
+    }
+
+    /// Infos + temporadas + episódios. Decodifica fora da main thread (método nonisolated).
+    func seriesInfo(id: Int) async throws -> SeriesInfo {
+        try await get(action: "get_series_info", extra: [.init(name: "series_id", value: String(id))])
+    }
+
+    /// URL do episódio: {server}/series/{user}/{pass}/{episode_id}.{ext}
+    func streamURL(for episode: Episode) -> URL {
+        let ext = episode.containerExtension ?? "mp4"
+        return credentials.server
+            .appending(component: "series")
+            .appending(component: credentials.username)
+            .appending(component: credentials.password)
+            .appending(component: "\(episode.id).\(ext)")
     }
 
     /// Valida login. Retorna erro se o servidor recusar.

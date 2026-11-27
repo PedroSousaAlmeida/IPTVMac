@@ -5,14 +5,26 @@ actor ImageCache {
     static let shared = ImageCache()
 
     private let memory = NSCache<NSURL, NSImage>()
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.urlCache = URLCache(memoryCapacity: 50_000_000, diskCapacity: 500_000_000)
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        return URLSession(configuration: config)
-    }()
+    /// Guardado à parte: `session.configuration` devolve uma cópia da config.
+    private let urlCache = URLCache(memoryCapacity: 50_000_000, diskCapacity: 500_000_000)
+    private let session: URLSession
 
-    init() { memory.countLimit = 600 }
+    init() {
+        memory.countLimit = 600
+        let config = URLSessionConfiguration.default
+        config.urlCache = urlCache
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        session = URLSession(configuration: config)
+    }
+
+    /// Apaga as capas da memória e do disco (Configurações › Biblioteca).
+    func clear() {
+        memory.removeAllObjects()
+        urlCache.removeAllCachedResponses()
+    }
+
+    /// Bytes que o cache de capas ocupa em disco.
+    func diskUsage() -> Int { urlCache.currentDiskUsage }
 
     func image(for url: URL, maxPixel: CGFloat = 400) async -> NSImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }

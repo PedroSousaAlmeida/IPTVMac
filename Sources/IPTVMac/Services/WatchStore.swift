@@ -1,0 +1,127 @@
+import Foundation
+import Observation
+
+/// O que o player precisa para gravar o progresso de um vídeo (nada de URL aqui).
+struct WatchContext: Sendable {
+    let key: WatchKey
+    /// Título salvo no histórico (ex.: "Dark · T1E3 · Começo").
+    let title: String
+    let posterURL: URL?
+    let seriesID: Int?
+    /// Onde retomar; nil começa do início.
+    var startAt: Double?
+}
+
+/// Estado de UI do histórico ("Continuar assistindo" / "Já vi") de uma conta.
+///
+/// O SQLite fica todo no actor `WatchHistory` (fora da main thread). Aqui só existe o mapa em
+/// memória, carregado de uma vez com `all()` e recarregado quando o player fecha ou depois de
+/// uma ação manual: as capas consultam o dicionário, nunca o banco.
+@MainActor
+@Observable
+final class WatchStore {
+    private(set) var progress: [WatchKey: WatchProgress] = [:]
+    private(set) var continueWatching: [WatchProgress] = []
+    /// Episódio mais recente com progresso, por série (barrinha na capa da série).
+    private(set) var latestBySeries: [Int: WatchProgress] = [:]
+
+    @ObservationIgnored let history: WatchHistory
+    /// Escritas em fila: o `reload` espera a última, para nunca ler antes de gravar.
+    @ObservationIgnored private var lastWrite: Task<Void, Never>?
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+
+    init(accountKey: String, directory: URL? = nil) {
+        history = WatchHistory(accountKey: accountKey, directory: directory)
+    }
+
+    // MARK: Leitura (memória)
+
+    func progress(for key: WatchKey) -> WatchProgress? { progress[key] }
+
+    /// Para a capa: filme → o próprio progresso; série → o episódio em andamento (sem selo de visto).
+    func badge<Item: CatalogItem>(for item: Item) -> WatchProgress? {
+        switch Item.kind.section {
+        case .movies:
+            return progress[WatchKey(kind: .movie, id: item.id)]
+        case .series:
+            guard var latest = latestBySeries[item.id], latest.isResumable else { return nil }
+            latest.watched = false
+            return latest
+        }
+    }
+
+    func continueItems(for section: LibrarySection) -> [WatchProgress] {
+        let kind: WatchKind = section == .movies ? .movie : .episode
+        return continueWatching.filter { $0.key.kind == kind }
+    }
+
+    // MARK: Escrita (no actor, em fila)
+
+    /// Progresso do player. Não mexe no mapa (a grade está escondida atrás do player):
+    /// o `reload` ao fechar atualiza tudo de uma vez.
+    func record(_ context: WatchContext, position: Double, duration: Double) {
+        let history = history
+        enqueue {
+            await history.record(context.key, title: context.title, posterURL: context.posterURL,
+                                 seriesID: context.seriesID, position: position, duration: duration)
+        }
+    }
+
+    func setWatched(_ key: WatchKey, _ watched: Bool, title: String, posterURL: URL?, seriesID: Int?) {
+        let history = history
+        enqueue { await history.setWatched(key, watched, title: title, posterURL: posterURL, seriesID: seriesID) }
+        reload()
+    }
+
+    func setWatched(_ movie: Movie, _ watched: Bool) {
+        setWatched(WatchKey(kind: .movie, id: movie.id), watched, title: movie.name,
+                   posterURL: movie.posterURL, seriesID: nil)
+    }
+
+    /// Tira da faixa "Continuar assistindo". Para série, limpa todos os episódios em andamento dela.
+    func removeFromContinue(_ item: WatchProgress) {
+        if let series = item.seriesID {
+            removeFromContinue(seriesID: series)
+        } else {
+            let history = history, key = item.key
+            enqueue { await history.remove(key) }
+            reload()
+        }
+    }
+
+    func removeFromContinue(seriesID: Int) {
+        let keys = progress.values.filter { $0.seriesID == seriesID && !$0.watched }.map(\.key)
+        let history = history
+        enqueue { for key in keys { await history.remove(key) } }
+        reload()
+    }
+
+    /// Recarrega o mapa e a faixa (depois das escritas pendentes).
+    func reload() {
+        reloadTask?.cancel()
+        let pending = lastWrite, history = history
+        reloadTask = Task { [weak self] in
+            await pending?.value
+            let all = await history.all()
+            let next = await history.continueWatching(limit: 40)
+            guard !Task.isCancelled, let self else { return }
+            self.progress = all
+            self.continueWatching = next
+            var latest: [Int: WatchProgress] = [:]
+            for p in all.values {
+                guard let series = p.seriesID else { continue }
+                if let current = latest[series], current.updatedAt >= p.updatedAt { continue }
+                latest[series] = p
+            }
+            self.latestBySeries = latest
+        }
+    }
+
+    private func enqueue(_ work: @escaping @Sendable () async -> Void) {
+        let previous = lastWrite
+        lastWrite = Task {
+            await previous?.value
+            await work()
+        }
+    }
+}

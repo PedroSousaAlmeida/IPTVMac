@@ -10,6 +10,13 @@ struct IPTVMacApp: App {
                 .environment(session)
                 .frame(minWidth: 900, minHeight: 600)
         }
+        // Detalhes e player abrem dentro desta janela (ver MoviesBrowser); não há janela de player.
+
+        // Configurações nativas (⌘, e menu IPTVMac › Ajustes…).
+        Settings {
+            SettingsView()
+                .environment(session)
+        }
     }
 }
 
@@ -17,10 +24,62 @@ struct RootView: View {
     @Environment(SessionStore.self) private var session
 
     var body: some View {
-        if let client = session.client {
-            MoviesView(client: client)
-        } else {
-            LoginView()
+        ZStack {
+            switch session.phase {
+            case .loading:
+                AccountLoadingView()
+                    .transition(.opacity)
+            case .loggedOut:
+                LoginView()
+                    .transition(.opacity)
+            case .loggedIn:
+                if let client = session.client {
+                    MoviesView(client: client)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: session.phase)
+        // A janela já está na tela; o Keychain é lido fora da main thread.
+        .task { session.restore() }
+    }
+}
+
+/// Enquanto o Keychain é lido. Se demorar (o macOS pedindo permissão), explica o porquê.
+private struct AccountLoadingView: View {
+    @State private var slow = false
+
+    var body: some View {
+        ZStack {
+            CurtainBackdrop()
+            VStack(spacing: 18) {
+                AppGlyph()
+                Text("Abrindo a sala…")
+                    .font(Theme.title)
+                    .foregroundStyle(Theme.screen)
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Theme.tungsten)
+                if slow {
+                    Label("O macOS pode estar pedindo permissão para o IPTVMac ler o login salvo no Keychain. "
+                          + "Procure um diálogo do sistema e clique em Permitir.",
+                          systemImage: "lock.shield")
+                        .font(.callout)
+                        .foregroundStyle(Theme.dim)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380)
+                        .transition(.opacity)
+                }
+            }
+            .padding(40)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Carregando conta")
+        }
+        .environment(\.colorScheme, .dark)
+        .animation(.easeOut(duration: 0.3), value: slow)
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            slow = true
         }
     }
 }
