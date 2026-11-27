@@ -86,3 +86,7 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - `WatchHistory` (actor, `import SQLite3`, sem dependência): um banco por conta em `Application Support/IPTVMac/history-<hash>.sqlite`, com chave `movie:<id>` / `episode:<id>`, posição, duração, visto e data.
 - Visto automático a partir de 92% (créditos de fora); retomar só depois de 60s. Rever o começo nunca desmarca o "visto".
 - O player recebe a posição inicial como opção `start` da mpv (junto com as opções das Configurações via `extraOptions`), nunca pela URL.
+
+### 2026-11-27: primeira release (v0.1.0)
+- Distribuída como `IPTVMac-<versão>-arm64.zip` (ditto, sem `__MACOSX`) anexado à release do GitHub. Não notarizada: as notas explicam `brew install mpv` e o "botão direito → Abrir".
+- Antes de anexar: conferir o conteúdo do zip e rodar `strings` no executável procurando credenciais.
