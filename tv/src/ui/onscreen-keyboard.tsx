@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRemoteKeys } from './key-dispatcher';
 import {
   applyKey,
@@ -42,13 +42,22 @@ export function OnscreenKeyboard({
   const [position, setPosition] = useState<KeyPosition>({ row: 1, index: 0 });
   const [shifted, setShifted] = useState(false);
 
+  // Texto/maiúscula mais recentes: teclas que chegam antes do próximo render (teclado físico
+  // rápido, colar) precisam partir do valor já digitado, não do `value` do último render.
+  const latest = useRef<KeyboardState>({ text: value, shifted });
+  useEffect(() => {
+    latest.current = { ...latest.current, text: value };
+  }, [value]);
+
   const update = (next: KeyboardState) => {
+    const previous = latest.current;
+    latest.current = next;
     setShifted(next.shifted);
-    if (next.text !== value) onChange(next.text);
+    if (next.text !== previous.text) onChange(next.text);
   };
 
   useRemoteKeys((key, event) => {
-    const state: KeyboardState = { text: value, shifted };
+    const state: KeyboardState = latest.current;
     switch (key.action) {
       case 'up':
       case 'down':

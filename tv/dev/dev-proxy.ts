@@ -6,7 +6,9 @@ import type { Plugin } from 'vite';
 /** Caminho do proxy de desenvolvimento. Só existe no `vite` dev server (apply: 'serve'). */
 export const DEV_PROXY_PATH = '/__proxy';
 
-const FORWARD_REQUEST_HEADERS = ['range', 'accept'] as const;
+// user-agent: alguns servidores Xtream recusam (403) o UA padrão do Node; repassar o do navegador
+// imita a TV, que chama o servidor direto com o UA dela.
+const FORWARD_REQUEST_HEADERS = ['range', 'accept', 'user-agent'] as const;
 const FORWARD_RESPONSE_HEADERS = [
   'content-type',
   'content-length',
