@@ -123,3 +123,8 @@ Registro vivo. Cada decisão tem data, o que foi decidido e o porquê.
 - **Desenvolvimento:** roda no navegador do Mac via Vite; um proxy só de desenvolvimento contorna o CORS dos servidores Xtream (na TV o `config.xml` libera o acesso). Teste final no emulador do Tizen Studio e depois na TV, instalando pelo Modo Desenvolvedor.
 - **Conta:** tela de login + preenchimento opcional no build via `tv/.env.local` (fora do git). O `.wgt` com conta embutida nunca vai para release pública.
 - **Dados do usuário na TV:** histórico, favoritos e "continuar assistindo" no armazenamento local da TV (IndexedDB), por conta.
+
+### 2026-11-27: Tizen Studio no Mac (Apple Silicon)
+- Tizen Studio 6.1 (CLI) em `~/tizen-studio`, com TV Web app development 10.0, TV Extension Tools, Certificate Manager e Samsung Certificate Extension. As ferramentas são x86_64 e rodam pelo Rosetta 2.
+- Sem emulador: o emulador de TV do Tizen não roda em Apple Silicon. Desenvolvimento e testes no navegador do Mac (Vite + servidor Xtream falso); teste final na TV real.
+- O certificado Samsung (autor + distribuidor) precisa de login na conta Samsung e do DUID da TV: é feito com a TV conectada pelo `sdb`, na casa do pai.
