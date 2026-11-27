@@ -107,11 +107,15 @@ static void on_mpv_update(void *ctx) {
 
     dispatch_queue_t _renderQueue;
     MPVRenderWaker *_waker;
+
+    // Lido sem lock: "pare de desenhar" vale na hora, antes de o render context ser liberado.
+    atomic_bool _stopping;
 }
 
 - (instancetype)init {
     if ((self = [super init])) {
         _lock = [NSLock new];
+        atomic_init(&_stopping, false);
         dispatch_queue_attr_t attr =
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
         _renderQueue = dispatch_queue_create("iptvmac.mpv.render", attr);
@@ -217,10 +221,21 @@ static void on_mpv_update(void *ctx) {
     [self endGL:previous];
 }
 
+- (void)shutdownAsyncWithCompletion:(void (^)(void))completion {
+    atomic_store(&_stopping, true);
+    // Fila serial de render: espera o quadro em andamento sem travar a main, e o free acontece
+    // com o mesmo _cgl corrente (beginGL dentro de -shutdown). O bloco retém a camada até lá.
+    dispatch_async(_renderQueue, ^{
+        [self shutdown];
+        // Fora da fila de render: quem recebe chama a API cliente da mpv (quit/destroy).
+        if (completion) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), completion);
+    });
+}
+
 #pragma mark - Fila de render
 
 - (void)renderFrameFromQueue {
-    if (!_cgl) return;
+    if (!_cgl || atomic_load(&_stopping)) return;
     CGLContextObj previous = [self beginGL];
     BOOL wantsFrame = NO;
     if (!_isShutdown && _render) {
@@ -261,7 +276,7 @@ static void on_mpv_update(void *ctx) {
             forLayerTime:(CFTimeInterval)t displayTime:(const CVTimeStamp *)ts {
     [_lock lock];
     BOOL rendered = NO;
-    if (!_isShutdown && _render && ctx == _cgl) {
+    if (!_isShutdown && _render && ctx == _cgl && !atomic_load(&_stopping)) {
         GLint fbo = 0;
         GLint viewport[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);

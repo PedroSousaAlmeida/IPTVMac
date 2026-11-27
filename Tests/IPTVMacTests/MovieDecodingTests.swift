@@ -168,4 +168,18 @@ final class CatalogTests: XCTestCase {
         XCTAssertNil(CatalogCache.load(from: url, as: Movie.self))
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) // corrompido é apagado
     }
+
+    func testDurationTextWithUnitsAndSpaces() {
+        XCTAssertEqual(MovieInfo.seconds(fromDuration: "1h 47m 30s"), 3600 + 47 * 60 + 30)
+        XCTAssertEqual(MovieInfo.seconds(fromDuration: "1 h 47 m"), 3600 + 47 * 60)
+        XCTAssertEqual(MovieInfo.seconds(fromDuration: "107 min"), 107 * 60)
+        XCTAssertEqual(MovieInfo.seconds(fromDuration: "107"), 107 * 60)
+        XCTAssertEqual(MovieInfo.seconds(fromDuration: "01:47:39"), 3600 + 47 * 60 + 39)
+        XCTAssertNil(MovieInfo.seconds(fromDuration: "abc"))
+    }
+
+    func testPosterOnlyAcceptsHTTP() throws {
+        let json = Data(#"{"stream_id":1,"name":"a","stream_icon":"file:///etc/hosts"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(Movie.self, from: json).posterURL)
+    }
 }

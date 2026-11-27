@@ -1,12 +1,19 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
 
 // O player usa a libmpv instalada na máquina: `brew install mpv` (a dylib não vai dentro do .app).
 // Sem `pkgConfig: "mpv"` de propósito: o mpv.pc do Homebrew tem `Requires.private` com pacotes
 // keg-only (libarchive) que o pkg-config não acha, e o SwiftPM emite um aviso a cada build.
-// Os caminhos vêm direto do prefixo do Homebrew (Apple Silicon). O install name da dylib já é
-// absoluto (/opt/homebrew/opt/mpv/lib/libmpv.2.dylib), então não precisa de rpath.
-let homebrew = "/opt/homebrew"
+// Os caminhos vêm direto do prefixo do Homebrew. O manifesto não pode rodar `brew --prefix`, então:
+// HOMEBREW_PREFIX do ambiente (o `brew shellenv` exporta; o scripts/bundle.sh também), senão o
+// primeiro prefixo padrão que tem a mpv: /opt/homebrew (Apple Silicon) ou /usr/local (Intel).
+// O install name da dylib já é absoluto (<prefixo>/opt/mpv/lib/libmpv.2.dylib): não precisa de rpath.
+let homebrew: String = {
+    if let env = Context.environment["HOMEBREW_PREFIX"], !env.isEmpty { return env }
+    let candidates = ["/opt/homebrew", "/usr/local"]
+    return candidates.first { FileManager.default.fileExists(atPath: "\($0)/include/mpv/client.h") } ?? "/opt/homebrew"
+}()
 
 let package = Package(
     name: "IPTVMac",

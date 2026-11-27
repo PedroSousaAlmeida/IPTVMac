@@ -66,34 +66,46 @@ actor WatchHistory {
     /// `nonisolated(unsafe)` só para o `deinit` (não isolado) poder fechar o banco: fora dele, todo
     /// acesso acontece dentro do actor, e no `deinit` não existe mais nenhuma outra referência.
     private nonisolated(unsafe) var db: OpaquePointer?
+    private let fileURL: URL
+    private var openAttempted = false
 
+    /// Só guarda o caminho. O `init` síncrono de um actor roda na thread de quem chama (a main,
+    /// via `WatchStore`): abrir o SQLite, ligar WAL e criar a tabela fica para `connection()`,
+    /// que roda isolado no actor, fora da main thread.
     init(accountKey: String, directory: URL? = nil) {
-        let dir = directory ?? Self.defaultDirectory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appending(component: "history-\(accountKey).sqlite")
+        fileURL = (directory ?? Self.defaultDirectory).appending(component: "history-\(accountKey).sqlite")
+    }
+
+    /// Abre o banco na primeira vez que alguém o usa. Sem banco o app segue funcionando,
+    /// só não lembra o progresso.
+    private func connection() -> OpaquePointer? {
+        if openAttempted { return db }
+        openAttempted = true
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        if sqlite3_open_v2(url.path(percentEncoded: false), &handle, flags, nil) == SQLITE_OK {
-            db = handle
-            Self.exec(handle, "PRAGMA journal_mode=WAL;")
-            Self.exec(handle, """
-                CREATE TABLE IF NOT EXISTS progress (
-                    key        TEXT PRIMARY KEY,
-                    title      TEXT NOT NULL,
-                    poster     TEXT,
-                    series_id  INTEGER,
-                    position   REAL NOT NULL DEFAULT 0,
-                    duration   REAL NOT NULL DEFAULT 0,
-                    watched    INTEGER NOT NULL DEFAULT 0,
-                    updated_at REAL NOT NULL
-                );
-                """)
-            Self.exec(handle, "CREATE INDEX IF NOT EXISTS progress_updated ON progress(updated_at DESC);")
-        } else {
-            // Sem banco o app segue funcionando, só não lembra o progresso.
+        guard sqlite3_open_v2(fileURL.path(percentEncoded: false), &handle, flags, nil) == SQLITE_OK else {
             sqlite3_close(handle)
-            db = nil
+            return nil
         }
+        // Outra janela (⌘N) abre o mesmo arquivo: espera o lock em vez de perder a escrita com SQLITE_BUSY.
+        sqlite3_busy_timeout(handle, 5_000)
+        Self.exec(handle, "PRAGMA journal_mode=WAL;")
+        Self.exec(handle, """
+            CREATE TABLE IF NOT EXISTS progress (
+                key        TEXT PRIMARY KEY,
+                title      TEXT NOT NULL,
+                poster     TEXT,
+                series_id  INTEGER,
+                position   REAL NOT NULL DEFAULT 0,
+                duration   REAL NOT NULL DEFAULT 0,
+                watched    INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL
+            );
+            """)
+        Self.exec(handle, "CREATE INDEX IF NOT EXISTS progress_updated ON progress(updated_at DESC);")
+        db = handle
+        return handle
     }
 
     deinit {
@@ -118,19 +130,28 @@ actor WatchHistory {
         return Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// Itens começados e não terminados, mais recentes primeiro. Para episódios, só o último de cada série.
-    func continueWatching(limit: Int = 20) -> [WatchProgress] {
-        let rows = query("SELECT \(Self.columns) FROM progress WHERE watched = 0 ORDER BY updated_at DESC LIMIT 200;") { _ in }
-        var seenSeries = Set<Int>()
-        var result: [WatchProgress] = []
-        for row in rows where row.isResumable {
-            if let series = row.seriesID {
-                guard seenSeries.insert(series).inserted else { continue }
+    /// "Continuar assistindo" a partir de `all()`, separado por tipo e calculado em memória
+    /// (o histórico inteiro cabe em memória). Filme: em andamento e retomável. Série: só entra se
+    /// o registro mais recente dela for retomável (mesma regra da barrinha na capa).
+    nonisolated static func continueWatching(from all: [WatchKey: WatchProgress],
+                                             limitPerKind limit: Int = 20) -> [WatchProgress] {
+        var latestBySeries: [Int: WatchProgress] = [:]
+        var single: [WatchProgress] = []
+        for p in all.values {
+            if let series = p.seriesID {
+                if let current = latestBySeries[series], current.updatedAt >= p.updatedAt { continue }
+                latestBySeries[series] = p
+            } else if p.isResumable {
+                single.append(p) // filme (ou episódio antigo sem série)
             }
-            result.append(row)
-            if result.count == limit { break }
         }
-        return result
+        let episodes = latestBySeries.values.filter(\.isResumable) + single.filter { $0.key.kind == .episode }
+        let movies = single.filter { $0.key.kind == .movie }
+        let recentFirst = { (a: WatchProgress, b: WatchProgress) in
+            a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.key.raw < b.key.raw
+        }
+        return (movies.sorted(by: recentFirst).prefix(limit) + episodes.sorted(by: recentFirst).prefix(limit))
+            .sorted(by: recentFirst)
     }
 
     // MARK: - Escrita
@@ -164,6 +185,12 @@ actor WatchHistory {
         run("DELETE FROM progress WHERE key = ?1;") { Self.bind($0, 1, key.raw) }
     }
 
+    /// Tira a série de "Continuar assistindo": apaga os episódios em andamento direto no banco
+    /// (não num snapshot em memória que pode estar atrás das escritas). O que foi visto fica.
+    func removeUnwatched(seriesID: Int) {
+        run("DELETE FROM progress WHERE series_id = ?1 AND watched = 0;") { sqlite3_bind_int64($0, 1, Int64(seriesID)) }
+    }
+
     func clear() {
         run("DELETE FROM progress;") { _ in }
     }
@@ -193,7 +220,7 @@ actor WatchHistory {
     }
 
     private func run(_ sql: String, bind: (OpaquePointer) -> Void) {
-        guard let db else { return }
+        guard let db = connection() else { return }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
@@ -202,7 +229,7 @@ actor WatchHistory {
     }
 
     private func query(_ sql: String, bind: (OpaquePointer) -> Void) -> [WatchProgress] {
-        guard let db else { return [] }
+        guard let db = connection() else { return [] }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
         defer { sqlite3_finalize(stmt) }

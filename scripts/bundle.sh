@@ -3,8 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # O player usa a libmpv do Homebrew (não empacotada no .app): a máquina precisa de `brew install mpv`.
-if [ ! -f /opt/homebrew/include/mpv/client.h ] || [ ! -e /opt/homebrew/opt/mpv/lib/libmpv.2.dylib ]; then
-  echo "ERRO: libmpv não encontrada. Instale com: brew install mpv" >&2
+# Prefixo: HOMEBREW_PREFIX, senão `brew --prefix`, senão /opt/homebrew (Apple Silicon; Intel é /usr/local).
+# Exportado para o Package.swift usar o mesmo (ele não pode rodar o brew).
+if [ -z "${HOMEBREW_PREFIX:-}" ]; then
+  HOMEBREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+fi
+export HOMEBREW_PREFIX="${HOMEBREW_PREFIX:-/opt/homebrew}"
+if [ ! -f "$HOMEBREW_PREFIX/include/mpv/client.h" ] || [ ! -e "$HOMEBREW_PREFIX/opt/mpv/lib/libmpv.2.dylib" ]; then
+  echo "ERRO: libmpv não encontrada em $HOMEBREW_PREFIX. Instale com: brew install mpv" >&2
+  echo "      (Homebrew em outro lugar? Rode com HOMEBREW_PREFIX=/caminho ./scripts/bundle.sh)" >&2
   exit 1
 fi
 swift build -c release
@@ -28,10 +35,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 # Assinatura estável (mesma identidade a cada build) faz o Keychain lembrar o "Sempre Permitir".
-# Sem o certificado local "IPTVMac Local Signing" (ver docs/DECISOES.md), cai para ad-hoc.
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "IPTVMac Local Signing"; then
-  codesign --force --sign "IPTVMac Local Signing" "$APP"
-else
-  codesign --force --sign - "$APP"
+# CODESIGN_IDENTITY escolhe a identidade (ex.: CODESIGN_IDENTITY="Minha Identidade" ./scripts/bundle.sh).
+# Sem ela: o certificado local "IPTVMac Local Signing" se existir (ver docs/DECISOES.md), senão ad-hoc.
+IDENTITY="${CODESIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ] && security find-identity -v -p codesigning 2>/dev/null | grep -q "IPTVMac Local Signing"; then
+  IDENTITY="IPTVMac Local Signing"
 fi
+codesign --force --sign "${IDENTITY:--}" "$APP"
 echo "OK: $APP  (abrir com: open $APP)"

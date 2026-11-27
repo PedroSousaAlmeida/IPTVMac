@@ -67,8 +67,8 @@ private struct PlayerSession: View {
     let onNext: () -> Void
 
     @State private var model = PlayerModel()
-    /// Gravação periódica do progresso (a cada 10s enquanto toca).
-    @State private var saveTask: Task<Void, Never>?
+    /// Gravação do progresso e encerramento da sessão (dono da tarefa periódica de 10s).
+    @State private var recorder = ProgressRecorder()
     @State private var scrubValue: Double?
     @State private var iinaError: String?
 
@@ -103,24 +103,23 @@ private struct PlayerSession: View {
         .ignoresSafeArea()
         .onAppear {
             model.start(url: url, title: title, startAt: playback.watch?.startAt)
-            chrome.attach(model)
-            startSaving()
+            recorder.begin(model: model, context: playback.watch, store: watchStore)
+            // O chrome chama o finish também no ⌘W (onDisappear pode não vir com a janela fechando).
+            chrome.attach(model) { [recorder] in recorder.finish() }
         }
         .onDisappear {
-            saveTask?.cancel()
-            saveProgress() // antes do close: a posição ainda é a do vídeo
+            recorder.finish() // grava, recarrega o histórico e fecha a mpv (idempotente)
             chrome.detach(model)
-            model.close()
         }
         .onChange(of: model.isPaused) {
             chrome.showControls()
-            if model.isPaused { saveProgress() }
+            if model.isPaused { recorder.save() }
         }
         // Se abrir demorar mais que o auto-esconder, agenda de novo quando começar a tocar.
         .onChange(of: model.phase) { if model.phase == .playing { chrome.showControls() } }
         .onChange(of: model.isEnded) {
             chrome.showControls()
-            if model.isEnded { saveProgress(ended: true) }
+            if model.isEnded { recorder.save() }
         }
         .onChange(of: scrubValue != nil) { _, scrubbing in chrome.isScrubbing = scrubbing }
         .animation(.easeOut(duration: 0.2), value: model.isEnded)
@@ -131,31 +130,6 @@ private struct PlayerSession: View {
         ) { _ in
             Button("OK", role: .cancel) {}
         } message: { Text($0) }
-    }
-
-    // MARK: - Progresso
-
-    private func startSaving() {
-        guard playback.watch != nil else { return }
-        saveTask?.cancel()
-        saveTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled else { return }
-                if !model.isPaused, !model.isEnded { saveProgress() }
-            }
-        }
-    }
-
-    /// Grava no histórico (o SQLite roda no actor, fora da main). Só depois que o vídeo começou
-    /// de verdade: sair durante o carregamento não pode apagar a posição salva com um zero.
-    private func saveProgress(ended: Bool = false) {
-        guard let context = playback.watch, let watchStore, model.phase == .playing else { return }
-        let duration = model.duration.isFinite && model.duration > 0 ? model.duration : 0
-        var position = model.position
-        if ended, duration > 0 { position = max(position, duration) }
-        guard position.isFinite, position > 0 else { return }
-        watchStore.record(context, position: position, duration: duration)
     }
 
     /// Fim do episódio: cartão com o próximo (sem tocar sozinho; o usuário decide).
@@ -364,6 +338,66 @@ private struct PlayerSession: View {
     }
 }
 
+// MARK: - Progresso
+
+/// Grava o progresso de uma sessão e a encerra. Classe (não a struct da View) para o chrome
+/// conseguir encerrar a sessão no ⌘W, e para a tarefa periódica não reter a `Playback`
+/// (a URL com a senha): aqui só ficam o modelo e o `WatchContext`.
+@MainActor
+private final class ProgressRecorder {
+    private weak var model: PlayerModel?
+    private var context: WatchContext?
+    private weak var store: WatchStore?
+    private var saveTask: Task<Void, Never>?
+    private var finished = false
+
+    nonisolated init() {}
+
+    func begin(model: PlayerModel, context: WatchContext?, store: WatchStore?) {
+        guard !finished else { return }
+        self.model = model
+        self.context = context
+        self.store = store
+        guard context != nil, store != nil else { return }
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, !self.finished, let model = self.model else { return }
+                if !model.isPaused, !model.isEnded { self.save() }
+            }
+        }
+    }
+
+    /// Grava no histórico (o SQLite roda no actor, fora da main). Só depois que o vídeo começou
+    /// de verdade: sair durante o carregamento não pode apagar a posição salva com um zero.
+    /// No fim do vídeo grava como visto (vale para qualquer chamada, não só a do fim).
+    func save() {
+        guard !finished, let context, let store, let model, model.phase == .playing else { return }
+        let duration = model.duration.isFinite && model.duration > 0 ? model.duration : 0
+        var position = model.position
+        if model.isEnded, duration > 0 { position = max(position, duration) }
+        guard position.isFinite, position > 0 else { return }
+        store.record(context, position: position, duration: duration)
+    }
+
+    /// Fim da sessão (Voltar, Esc, próximo episódio ou janela fechando). Idempotente: grava a
+    /// posição final, recarrega o histórico depois dessa gravação (capas, faixa e detalhes
+    /// atualizados) e fecha a mpv. Depois disso não grava mais nada.
+    func finish() {
+        guard !finished else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        save() // antes do close: a posição ainda é a do vídeo
+        finished = true
+        if context != nil { store?.reload() }
+        model?.close()
+        model = nil
+        context = nil
+        store = nil
+    }
+}
+
 // MARK: - Janela, teclado e auto-esconder
 
 /// Tudo que o player faz na janela principal: monitor de teclado/mouse, tela cheia, título e
@@ -398,6 +432,8 @@ final class PlayerChrome {
     }
 
     @ObservationIgnored private weak var model: PlayerModel?
+    /// Encerra a sessão atual (grava o progresso e fecha a mpv); usado quando a janela fecha.
+    @ObservationIgnored private var finishSession: (() -> Void)?
     @ObservationIgnored private var onClose: (() -> Void)?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     @ObservationIgnored private var wasFullScreen = false
@@ -421,18 +457,26 @@ final class PlayerChrome {
     }
 
     /// Sessão (vídeo) atual. Na troca de episódio a nova chega antes ou depois da saída da antiga.
-    func attach(_ model: PlayerModel) {
+    func attach(_ model: PlayerModel, finish: @escaping () -> Void) {
         self.model = model
+        finishSession = finish
+        // A sessão anterior pode sair sem o onHover(false): não herda hover nem arraste.
+        hoveringControls = false
+        isScrubbing = false // didSet já reagenda o auto-esconder
         showControls()
     }
 
     func detach(_ model: PlayerModel) {
-        if self.model === model { self.model = nil }
+        guard self.model === model else { return }
+        self.model = nil
+        finishSession = nil
     }
 
     /// Idempotente. Remove monitor e observers, devolve título e cursor, cancela o auto-esconder.
     func stop() {
         stopped = true
+        hoveringControls = false
+        isScrubbing = false // antes de cancelar: o didSet agenda um auto-esconder
         hideTask?.cancel()
         hideTask = nil
         tokens.removeMonitor()
@@ -443,6 +487,7 @@ final class PlayerChrome {
         }
         NSCursor.setHiddenUntilMouseMoves(false)
         onClose = nil
+        finishSession = nil
         model = nil
     }
 
@@ -524,10 +569,12 @@ final class PlayerChrome {
                 }
             }
         }
-        // Janela fechada com o player aberto (⌘W): para a mpv mesmo se o onDisappear não vier.
+        // Janela fechada com o player aberto (⌘W): grava o progresso, cancela a gravação periódica
+        // e para a mpv mesmo se o onDisappear não vier.
         list.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
             [weak self] _ in
             MainActor.assumeIsolated {
+                self?.finishSession?()
                 self?.model?.close()
                 self?.stop()
             }

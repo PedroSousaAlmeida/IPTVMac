@@ -82,9 +82,8 @@ struct Movie: Codable, Identifiable, Hashable, Sendable {
         name = rawName.isEmpty ? "Sem título" : rawName
         searchKey = Movie.normalize(name)
 
-        posterURL = (try? c.decode(String.self, forKey: .posterURL))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        // Mesma regra de `Series`/`MovieInfo`: só http(s) (nada de `file://`) ou caminho do TMDB.
+        posterURL = (try? c.decode(String.self, forKey: .posterURL)).flatMap(MovieInfo.imageURL)
         categoryID = (try? c.decodeFlexibleString(.categoryID)).flatMap { $0.isEmpty ? nil : $0 }
         // Só alfanumérico: a extensão entra no path da URL do stream.
         containerExtension = (try? c.decode(String.self, forKey: .containerExtension))

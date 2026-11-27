@@ -1,6 +1,6 @@
 # IPTVMac
 
-App pessoal de IPTV para macOS. **Escopo do MVP: só filmes (VOD) via Xtream Codes.**
+App pessoal de IPTV para macOS. **Escopo: filmes e séries (VOD) via Xtream Codes**, com detalhes, player mpv embutido, continuar assistindo e configurações.
 Requisito principal: rodar liso, sem travar, mesmo com listas de dezenas de milhares de filmes.
 
 Projeto pessoal.
@@ -19,7 +19,7 @@ Projeto pessoal.
 | Player | libmpv (motor do IINA) via render API OpenGL num `CAOpenGLLayer` (target ObjC `MpvRender`), hwdec VideoToolbox, controles próprios em SwiftUI, toca dentro da janela principal (Voltar/Esc) + botão "Abrir no IINA" | Toca mp4/mkv/avi/HEVC; AVPlayer travava nos HTTP do provedor |
 | Testes | XCTest em `Tests/` | **Precisa do Xcode instalado** para rodar `swift test` |
 
-**Única dependência externa: libmpv do Homebrew.** A máquina precisa de `brew install mpv` (a dylib não é empacotada no .app; `scripts/bundle.sh` checa).
+**Única dependência externa: libmpv do Homebrew.** A máquina precisa de `brew install mpv` (a dylib não é empacotada no .app; `scripts/bundle.sh` checa). Prefixo do Homebrew: `HOMEBREW_PREFIX`, senão `brew --prefix` (bundle.sh) / primeiro de `/opt/homebrew` e `/usr/local` com a mpv (Package.swift). Assinatura: `CODESIGN_IDENTITY` opcional.
 
 ## Estrutura
 

@@ -104,7 +104,7 @@ extension MovieInfo: Decodable {
         return nil
     }
 
-    /// "01:47:39", "107:39", "1h 47m", "107 min" ou "107" (minutos).
+    /// "01:47:39", "107:39", "1h 47m", "1h 47m 30s", "1 h 47 m", "107 min" ou "107" (minutos).
     static func seconds(fromDuration text: String) -> Int? {
         let t = text.lowercased()
         if t.contains(":") {
@@ -116,15 +116,30 @@ extension MovieInfo: Decodable {
             default: return nil
             }
         }
-        var hours = 0.0, minutes = 0.0, current = ""
-        for ch in t + " " {
-            if ch.isNumber { current.append(ch); continue }
-            if let n = Double(current) {
-                if ch == "h" { hours = n } else { minutes = n }
+        // Cada número pega a unidade que vem depois dele (pulando espaços): "1h 47m 30s",
+        // "1 h 47 m", "107 min", "90 s". Número sem unidade conta como minutos.
+        var total = 0.0, current = "", pending: Double?
+        func flush(unit: Character?) {
+            guard let n = pending else { return }
+            switch unit {
+            case "h": total += n * 3600
+            case "s": total += n
+            default: total += n * 60
             }
-            current = ""
+            pending = nil
         }
-        return validSeconds(hours * 3600 + minutes * 60)
+        for ch in t + " " {
+            if ch.isASCII, ch.isNumber || (ch == "." && !current.isEmpty) { current.append(ch); continue }
+            if !current.isEmpty {
+                flush(unit: nil) // número anterior sem unidade
+                pending = Double(current)
+                current = ""
+            }
+            if ch.isWhitespace { continue }
+            if ch == "h" || ch == "m" || ch == "s" { flush(unit: ch) } else { flush(unit: nil) }
+        }
+        flush(unit: nil)
+        return validSeconds(total)
     }
 
     static func validSeconds(_ value: Double) -> Int? {

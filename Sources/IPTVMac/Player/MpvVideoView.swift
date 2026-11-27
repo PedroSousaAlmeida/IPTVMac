@@ -53,6 +53,7 @@ struct MpvVideoView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: MpvVideoNSView, coordinator: ()) {
         nsView.onWindowChange = nil
-        nsView.videoLayer.shutdown()
+        // Sem travar a main: o render context é liberado na fila de render da camada.
+        nsView.videoLayer.shutdownAsync(completion: nil)
     }
 }

@@ -128,6 +128,8 @@ final class MediaCatalog<Item: CatalogItem> {
     @ObservationIgnored private var index: CatalogIndex<Item>?
     @ObservationIgnored private var filterTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// Conta encerrada (logout/troca de conta): nenhum refresh em curso grava mais nada.
+    @ObservationIgnored private(set) var isClosed = false
 
     static var debounce: Duration { .milliseconds(250) }
 
@@ -161,16 +163,25 @@ final class MediaCatalog<Item: CatalogItem> {
         await refresh()
     }
 
+    /// Encerra o catálogo: um refresh que termine depois não aplica nem grava o cache em disco
+    /// (senão recriaria o arquivo que o logout acabou de apagar).
+    func close() {
+        isClosed = true
+        filterTask?.cancel()
+    }
+
     /// Baixa categorias + lista completa e substitui o que está na tela.
     func refresh() async {
-        guard !isRefreshing else { return }
+        guard !isRefreshing, !isClosed else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
             // Rede e decode rodam fora da main thread (métodos nonisolated do XtreamClient).
             let (categories, items) = try await Item.fetchCatalog(using: client)
+            guard !isClosed, !Task.isCancelled else { return }
             let snapshot = CatalogSnapshot(savedAt: .now, categories: categories, items: items)
             await apply(snapshot)
+            guard !isClosed else { return }
             refreshError = nil
 
             let url = cacheURL

@@ -29,4 +29,29 @@ final class WatchStoreTests: XCTestCase {
         XCTAssertEqual(store.progress(for: e1.key)?.watched, true) // "remover" não apaga o que já foi visto
         XCTAssertEqual(store.progress(for: movie.key)?.watched, true)
     }
+
+    func testContinueWatchingRules() {
+        func p(_ kind: WatchKind, _ id: Int, series: Int? = nil, pos: Double, dur: Double = 3000,
+               watched: Bool = false, at t: Double) -> WatchProgress {
+            WatchProgress(key: .init(kind: kind, id: id), title: "", posterURL: nil, seriesID: series,
+                          position: pos, duration: dur, watched: watched, updatedAt: Date(timeIntervalSince1970: t))
+        }
+        let rows = [
+            p(.movie, 1, pos: 600, at: 1),
+            p(.movie, 2, pos: 10, at: 9),                       // poucos segundos: não retoma
+            p(.episode, 11, series: 9, pos: 900, at: 2),        // T1E1 pela metade...
+            p(.episode, 12, series: 9, pos: 0, watched: true, at: 3), // ...depois T1E2 inteiro
+            p(.episode, 21, series: 8, pos: 900, at: 4),
+        ]
+        let all = Dictionary(uniqueKeysWithValues: rows.map { ($0.key, $0) })
+        let list = WatchHistory.continueWatching(from: all)
+        // A série 9 sai: o registro mais recente dela não é retomável (igual à capa).
+        XCTAssertEqual(list.map(\.key.id), [21, 1])
+        // Limite por tipo: muitos filmes não esvaziam a faixa de séries.
+        var many = all
+        for i in 100..<150 { let r = p(.movie, i, pos: 600, at: Double(i)); many[r.key] = r }
+        let capped = WatchHistory.continueWatching(from: many, limitPerKind: 20)
+        XCTAssertEqual(capped.filter { $0.key.kind == .movie }.count, 20)
+        XCTAssertEqual(capped.filter { $0.key.kind == .episode }.map(\.key.id), [21])
+    }
 }

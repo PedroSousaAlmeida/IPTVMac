@@ -23,6 +23,9 @@ final class SessionStore {
 
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
     @ObservationIgnored private var accountTask: Task<Void, Never>?
+    /// Última operação de Keychain/limpeza (logout). O login espera por ela antes de salvar:
+    /// sem isso, o `delete()` de um logout recente podia rodar depois e apagar a conta nova.
+    @ObservationIgnored private var keychainTask: Task<Void, Never>?
 
     init() {}
 
@@ -46,10 +49,15 @@ final class SessionStore {
     /// Lança `LoginError` com mensagens prontas para a UI, ou `CancellationError`.
     func login(_ credentials: Credentials) async throws {
         let details = try await Self.verifyAccount(credentials)
+        // Espera o logout anterior terminar de apagar Keychain/cache (em fila, nunca em paralelo).
+        let previous = keychainTask
         // Keychain fora da main thread: pode abrir diálogo de permissão do sistema.
-        let saved = await Task.detached(priority: .userInitiated) { () -> Bool in
+        let save = Task.detached(priority: .userInitiated) { () -> Bool in
+            await previous?.value
             do { try KeychainStore.save(credentials); return true } catch { return false }
-        }.value
+        }
+        keychainTask = Task { _ = await save.value }
+        let saved = await save.value
         guard saved else { throw LoginError.keychain }
         restoreTask?.cancel()
         account = details
@@ -68,7 +76,10 @@ final class SessionStore {
         accountError = nil
         isLoadingAccount = false
         phase = .loggedOut
-        Task.detached(priority: .utility) {
+        // Em fila depois de qualquer save pendente; o próximo login espera esta task.
+        let previous = keychainTask
+        keychainTask = Task.detached(priority: .userInitiated) {
+            await previous?.value
             KeychainStore.delete()
             if let credentials { LibraryStorage.deleteCatalog(for: credentials) }
         }

@@ -58,13 +58,17 @@ final class Library {
 
     /// "Atualizar agora" das Configurações: atualiza o que já foi aberto.
     func refreshStarted() {
-        if movies.wasStarted { let c = movies; Task { await c.refresh() } }
-        if series.wasStarted { let c = series; Task { await c.refresh() } }
+        if movies.wasStarted { let c = movies; loads.append(Task { await c.refresh() }) }
+        if series.wasStarted { let c = series; loads.append(Task { await c.refresh() }) }
     }
 
+    /// Conta encerrada (logout/troca): cancela as cargas e fecha os catálogos, para que nenhum
+    /// refresh em curso grave o cache em disco depois.
     func cancelLoads() {
         loads.forEach { $0.cancel() }
         loads = []
+        movies.close()
+        series.close()
     }
 }
 
@@ -86,12 +90,14 @@ private struct LibraryBrowser: View {
             browser
                 .allowsHitTesting(playing == nil)
                 .accessibilityHidden(playing != nil)
+                // Desliga também os atalhos (⌘1, ⌘2, ⌘R) dos botões escondidos atrás do player.
+                .disabled(playing != nil)
 
             if let playing {
                 // Por cima de sidebar e grade, sem toolbar. Sair volta para detalhes ou grade.
+                // O histórico é recarregado pela própria sessão do player, depois da gravação final.
                 PlayerView(playback: playing, watchStore: library.watch) {
                     self.playing = nil
-                    library.watch.reload() // capas, faixa e detalhes com o progresso novo
                 }
                     .id(playing.id)
                     .zIndex(1)
@@ -437,7 +443,18 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
         catalog.scope == .all && catalog.query.isEmpty && !continueItems.isEmpty
     }
 
-    private var continueItems: [WatchProgress] { watch.continueItems(for: Item.kind.section) }
+    /// Só o que ainda existe no catálogo (o provedor pode ter tirado o título ou mudado o id):
+    /// card sem item não teria o que abrir. Antes de carregar o catálogo, mostra tudo.
+    private var continueItems: [WatchProgress] {
+        let items = watch.continueItems(for: Item.kind.section)
+        guard catalog.hasData else { return items }
+        return items.filter { progress in
+            switch progress.key.kind {
+            case .movie: catalog.item(id: progress.key.id) != nil
+            case .episode: progress.seriesID.map { catalog.item(id: $0) != nil } ?? false
+            }
+        }
+    }
 
     /// Filme: toca direto (retomando ou do início). Episódio: abre a série e o detalhe toca o episódio.
     private func resume(_ progress: WatchProgress, restart: Bool) {

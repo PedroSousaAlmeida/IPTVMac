@@ -90,9 +90,8 @@ final class WatchStore {
     }
 
     func removeFromContinue(seriesID: Int) {
-        let keys = progress.values.filter { $0.seriesID == seriesID && !$0.watched }.map(\.key)
         let history = history
-        enqueue { for key in keys { await history.remove(key) } }
+        enqueue { await history.removeUnwatched(seriesID: seriesID) }
         reload()
     }
 
@@ -103,7 +102,9 @@ final class WatchStore {
         reloadTask = Task { [weak self] in
             await pending?.value
             let all = await history.all()
-            let next = await history.continueWatching(limit: 40)
+            // Calculado do mesmo `all`: filmes e séries com limite próprio, e a série segue a
+            // mesma regra de `latestBySeries` (nunca mostra um episódio velho atrás de um visto).
+            let next = WatchHistory.continueWatching(from: all)
             guard !Task.isCancelled, let self else { return }
             self.progress = all
             self.continueWatching = next

@@ -203,8 +203,11 @@ final class MpvCore: @unchecked Sendable {
     }
 
     /// Encerra: libera o render context (precisa vir antes do destroy) e pede `quit`.
-    /// O handle é destruído pela thread de eventos ao receber MPV_EVENT_SHUTDOWN.
-    /// Não bloqueia a main esperando a rede: o destroy roda fora dela.
+    /// Não bloqueia quem chama (a main): o render context é liberado na fila de render da
+    /// camada e só depois sai o `quit` (o handle é destruído pela thread de eventos ao receber
+    /// MPV_EVENT_SHUTDOWN). A camada continua em `layer` até lá: se o core sair sozinho nesse
+    /// meio-tempo, o fim do `eventLoop` chama `layer.shutdown()` síncrono (fora da main), que
+    /// espera o free terminar antes do destroy.
     func shutdown() {
         lock.lock()
         guard alive, !quitRequested else {
@@ -213,8 +216,26 @@ final class MpvCore: @unchecked Sendable {
         }
         quitRequested = true
         pendingURL = nil
-        layer?.shutdown()
-        layer = nil
+        guard let layer else {
+            finishShutdownLocked()
+            return
+        }
+        lock.unlock()
+        let id = ObjectIdentifier(layer)
+        layer.shutdownAsync { [self] in
+            lock.lock()
+            if let current = self.layer, ObjectIdentifier(current) == id { self.layer = nil }
+            finishShutdownLocked()
+        }
+    }
+
+    /// Com `lock` tomado (e solta). Render context já liberado: pede `quit` ou destrói.
+    private func finishShutdownLocked() {
+        // A thread de eventos já terminou e destruiu o handle (core saiu sozinho).
+        guard alive else {
+            lock.unlock()
+            return
+        }
         if eventThreadStarted {
             sendCommandLocked(["quit"])
             lock.unlock()

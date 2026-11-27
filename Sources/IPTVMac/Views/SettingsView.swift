@@ -50,7 +50,10 @@ private struct AccountSettingsTab: View {
                 .frame(height: 260)
             }
         }
-        .onAppear { if session.account == nil { session.refreshAccount() } }
+        // Por fase, não onAppear: se Ajustes abrir antes do login concluir, busca quando entrar.
+        .task(id: session.phase) {
+            if session.phase == .loggedIn, session.account == nil { session.refreshAccount() }
+        }
     }
 
     private func form(_ credentials: Credentials) -> some View {

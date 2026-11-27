@@ -22,6 +22,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// quando retorna, nenhum render nem callback de update está em andamento.
 - (void)shutdown;
 
+/// Como `shutdown`, mas sem bloquear quem chama (a main): para de desenhar na hora (flag
+/// atômica) e libera o render context na fila de render da camada, no mesmo contexto GL fixo.
+/// `completion` roda numa fila global depois que o render context foi liberado; só então é
+/// seguro chamar mpv_terminate_destroy. Idempotente; pode ser misturado com `shutdown`.
+- (void)shutdownAsyncWithCompletion:(nullable void (NS_SWIFT_SENDABLE ^)(void))completion;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -98,4 +98,16 @@ final class SeriesDecodingTests: XCTestCase {
         XCTAssertEqual(index.filter(scope: .all, sort: .name, query: "elite").map(\.id), [1])
         XCTAssertEqual(index.counts, ["a": 1, "b": 1])
     }
+
+    func testBrokenSeasonDoesNotDropTheOthers() throws {
+        let ep = #"{"id":"1","episode_num":1}"#
+        func seasons(_ episodes: String) throws -> [Int: [Int]] {
+            let info = try JSONDecoder().decode(SeriesInfo.self, from: Data("{\"episodes\":\(episodes)}".utf8))
+            return Dictionary(uniqueKeysWithValues: info.seasons.map { ($0.number, $0.episodes.map(\.id)) })
+        }
+        XCTAssertEqual(try seasons(#"{"1":[\#(ep)],"2":null}"#), [1: [1]])
+        XCTAssertEqual(try seasons(#"{"1":[\#(ep)],"2":"x","3":{"0":{"id":3,"episode_num":1}}}"#), [1: [1], 3: [3]])
+        XCTAssertEqual(try seasons(#"[null,[\#(ep)]]"#), [2: [1]])
+        XCTAssertEqual(try seasons(#"[\#(ep),{"id":2,"season":"2"}]"#), [1: [1], 2: [2]])
+    }
 }

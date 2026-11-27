@@ -70,17 +70,22 @@ extension SeriesInfo: Decodable {
         for m in meta where metaByNumber[m.number] == nil { metaByNumber[m.number] = m }
 
         // `episodes`: dicionário {"1": [...]} (o normal), array de arrays ou array plano.
+        // Cada temporada é tolerante (`null`, `{}` ou lixo vira lista vazia): uma temporada
+        // estragada não derruba as outras.
         var episodes: [Episode] = []
-        if let dict = try? c.decode([String: LossyArray<EpisodeDTO>].self, forKey: .episodes) {
+        if let dict = try? c.decode([String: LossyEpisodeList].self, forKey: .episodes) {
             for (key, list) in dict {
                 let keySeason = Int(key.trimmingCharacters(in: .whitespaces))
                 episodes += list.elements.compactMap { $0.episode(fallbackSeason: keySeason) }
             }
-        } else if let nested = try? c.decode([LossyArray<EpisodeDTO>].self, forKey: .episodes) {
+        }
+        if episodes.isEmpty, let nested = try? c.decode([LossyEpisodeList].self, forKey: .episodes) {
             for (offset, list) in nested.enumerated() {
                 episodes += list.elements.compactMap { $0.episode(fallbackSeason: offset + 1) }
             }
-        } else if let flat = try? c.decode(LossyArray<EpisodeDTO>.self, forKey: .episodes) {
+        }
+        // Array plano: os elementos são episódios, não listas (o ramo acima dá vazio).
+        if episodes.isEmpty, let flat = try? c.decode(LossyArray<EpisodeDTO>.self, forKey: .episodes) {
             episodes = flat.elements.compactMap { $0.episode(fallbackSeason: nil) }
         }
 
@@ -123,6 +128,29 @@ private struct SeasonMeta: Decodable {
         name = c.text(.name)
         coverURL = (c.text(.coverBig) ?? c.text(.cover)).flatMap(MovieInfo.imageURL)
     }
+}
+
+/// Episódios de uma temporada. Aceita array (o normal) ou objeto `{"0": {...}, "1": {...}}`
+/// (array PHP com chaves); qualquer outra coisa (`null`, string, número) vira lista vazia.
+private struct LossyEpisodeList: Decodable {
+    let elements: [EpisodeDTO]
+
+    init(from decoder: Decoder) throws {
+        if let list = try? LossyArray<EpisodeDTO>(from: decoder) {
+            elements = list.elements
+        } else if let dict = try? [String: LossyValue<EpisodeDTO>](from: decoder) {
+            elements = dict.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+                .compactMap(\.value.value)
+        } else {
+            elements = []
+        }
+    }
+}
+
+/// Um valor que, se não decodificar, vira nil em vez de derrubar o container.
+private struct LossyValue<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 /// Formato cru do episódio. `id` é obrigatório (vai na URL do stream); o resto é opcional.
