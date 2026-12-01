@@ -1,18 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// Configurações do app (cena `Settings`, abre com ⌘,). Abas: Conta, Reprodução, Biblioteca, Sobre.
+/// Configurações do app (cena `Settings`, abre com ⌘,). Abas: Conta, Listas, Reprodução, Biblioteca, Sobre.
 struct SettingsView: View {
+    @AppStorage(SettingsTab.defaultsKey) private var tab = SettingsTab.account.rawValue
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             AccountSettingsTab()
                 .tabItem { Label("Conta", systemImage: "person.crop.circle") }
+                .tag(SettingsTab.account.rawValue)
+            ListsSettingsTab()
+                .tabItem { Label("Listas", systemImage: "list.bullet.rectangle") }
+                .tag(SettingsTab.lists.rawValue)
             PlaybackSettingsTab()
                 .tabItem { Label("Reprodução", systemImage: "play.rectangle") }
+                .tag(SettingsTab.playback.rawValue)
             LibrarySettingsTab()
                 .tabItem { Label("Biblioteca", systemImage: "film.stack") }
+                .tag(SettingsTab.library.rawValue)
             AboutSettingsTab()
                 .tabItem { Label("Sobre", systemImage: "info.circle") }
+                .tag(SettingsTab.about.rawValue)
         }
         .frame(width: 540)
         .tint(Theme.tungsten)
@@ -33,13 +42,12 @@ struct SettingsButton: View {
 
 private struct AccountSettingsTab: View {
     @Environment(SessionStore.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmLogout = false
+    @AppStorage(SettingsTab.defaultsKey) private var tab = SettingsTab.account.rawValue
 
     var body: some View {
         Group {
-            if session.phase == .loggedIn, let credentials = session.client?.credentials {
-                form(credentials)
+            if session.phase == .loggedIn, let list = session.activeList {
+                form(list)
             } else {
                 ContentUnavailableView {
                     Label(session.phase == .loading ? "Carregando conta…" : "Nenhuma conta conectada",
@@ -56,11 +64,17 @@ private struct AccountSettingsTab: View {
         }
     }
 
-    private func form(_ credentials: Credentials) -> some View {
+    private func form(_ list: SavedList) -> some View {
         Form {
             Section {
-                LabeledContent("Servidor", value: Self.host(of: credentials.server))
-                LabeledContent("Usuário", value: credentials.username)
+                LabeledContent("Lista ativa", value: list.name)
+                LabeledContent("Servidor", value: list.host)
+                LabeledContent("Usuário", value: list.credentials.username)
+                if let notice = session.failoverNotice, let preferred = session.list(notice.preferredID) {
+                    Label("Em uso no lugar de \(preferred.name), que não respondeu.", systemImage: "arrow.triangle.branch")
+                        .font(.callout)
+                        .foregroundStyle(Theme.tungsten)
+                }
             } header: {
                 SettingsHeader(title: "Sua conta", systemImage: "person.crop.circle.fill")
             }
@@ -95,25 +109,18 @@ private struct AccountSettingsTab: View {
 
             Section {
                 HStack {
-                    Text("Sai desta conta, apaga o login do Keychain e o catálogo salvo dela.")
+                    Text(session.lists.count == 1
+                         ? "Adicione outras listas para trocar entre elas e ter reserva se esta cair."
+                         : "Você tem \(session.lists.count) listas. Troque, reordene ou remova na aba Listas.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Trocar de conta / Sair…", role: .destructive) { confirmLogout = true }
+                    Button("Gerenciar listas…") { tab = SettingsTab.lists.rawValue }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(height: 420)
-        .confirmationDialog("Sair da conta \(credentials.username)?", isPresented: $confirmLogout) {
-            Button("Sair", role: .destructive) {
-                session.logout()
-                dismiss()
-            }
-            Button("Cancelar", role: .cancel) {}
-        } message: {
-            Text("Você volta para a tela de login. Para entrar de novo, precisa do link ou da senha.")
-        }
+        .frame(height: 440)
     }
 
     @ViewBuilder
@@ -144,15 +151,6 @@ private struct AccountSettingsTab: View {
         case let (active?, nil): return "\(active) em uso"
         default: return "—"
         }
-    }
-
-    /// Só esquema, host e porta: nunca usuário/senha/caminho/query.
-    static func host(of url: URL) -> String {
-        guard let host = url.host(percentEncoded: false), !host.isEmpty else { return "—" }
-        var text = host
-        if let port = url.port { text += ":\(port)" }
-        if url.scheme?.lowercased() == "https" { text = "https://" + text }
-        return text
     }
 
     static func statusName(_ status: String) -> String {

@@ -171,6 +171,8 @@ final class MediaCatalog<Item: CatalogItem> {
     @ObservationIgnored private var index: CatalogIndex<Item>?
     @ObservationIgnored private var filterTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// Atualização falhou (o `SessionStore` confere se a lista caiu e faz o failover).
+    @ObservationIgnored var onRefreshFailure: (@MainActor () -> Void)?
     /// Conta encerrada (logout/troca de conta): nenhum refresh em curso grava mais nada.
     @ObservationIgnored private(set) var isClosed = false
 
@@ -301,6 +303,7 @@ final class MediaCatalog<Item: CatalogItem> {
             return
         } catch {
             refreshError = Self.message(for: error)
+            onRefreshFailure?()
         }
     }
 

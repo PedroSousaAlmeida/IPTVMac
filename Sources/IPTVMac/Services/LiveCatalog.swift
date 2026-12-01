@@ -185,6 +185,8 @@ final class LiveCatalog {
     @ObservationIgnored private var pendingFavoriteChanges: [Int: Bool] = [:]
     @ObservationIgnored private var favoritesLoaded = false
     @ObservationIgnored private(set) var isClosed = false
+    /// Atualização falhou (o `SessionStore` confere se a lista caiu e faz o failover).
+    @ObservationIgnored var onRefreshFailure: (@MainActor () -> Void)?
 
     static var debounce: Duration { .milliseconds(250) }
     /// Chave das tabelas `favorites`/`last_played` no SQLite.
@@ -291,6 +293,7 @@ final class LiveCatalog {
             return
         } catch {
             refreshError = catalogErrorMessage(error, generic: CatalogKind.live.genericError)
+            onRefreshFailure?()
         }
     }
 

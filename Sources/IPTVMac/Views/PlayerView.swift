@@ -10,6 +10,17 @@ struct Playback: Identifiable {
     /// Para gravar o progresso (continuar assistindo / já vi). nil = não grava.
     var watch: WatchContext?
     var next: Next?
+    /// Onde começar quando não há `watch` (vídeo vindo de outra lista, que não grava histórico).
+    var startAt: Double?
+    /// O que procurar nas outras listas se este vídeo não abrir ("Tentar em outra lista").
+    var lookup: MediaLookup?
+    /// Listas já tentadas para este título (a lista em uso entra sempre).
+    var triedListIDs: Set<String> = []
+    /// Nome da lista de onde veio, quando não é a lista em uso (aviso no topo do player).
+    var sourceListName: String?
+
+    /// Onde a mpv começa.
+    var effectiveStartAt: Double? { watch?.startAt ?? startAt }
 
     struct Next {
         /// Ex.: "T1E4 · Título".
@@ -17,6 +28,9 @@ struct Playback: Identifiable {
         let make: @MainActor () -> Playback
     }
 }
+
+/// Procura o vídeo que falhou em outra lista: o `Playback` novo, ou nil sem nada encontrado.
+typealias AlternativeSearch = @MainActor (Playback) async -> Playback?
 
 /// Player de vídeo com a libmpv (motor do IINA) e controles próprios. Toca por cima da janela
 /// principal (quem mostra é o navegador do catálogo); `onClose` volta para onde o usuário estava.
@@ -26,13 +40,17 @@ struct Playback: Identifiable {
 struct PlayerView: View {
     let onClose: () -> Void
     let watchStore: WatchStore?
+    /// nil: sem outras listas, o botão "Tentar em outra lista" não aparece.
+    let findAlternative: AlternativeSearch?
 
     @State private var current: Playback
     @State private var chrome = PlayerChrome()
 
-    init(playback: Playback, watchStore: WatchStore? = nil, onClose: @escaping () -> Void) {
+    init(playback: Playback, watchStore: WatchStore? = nil, findAlternative: AlternativeSearch? = nil,
+         onClose: @escaping () -> Void) {
         self.onClose = onClose
         self.watchStore = watchStore
+        self.findAlternative = findAlternative
         _current = State(initialValue: playback)
     }
 
@@ -41,7 +59,10 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        PlayerSession(playback: current, chrome: chrome, watchStore: watchStore, onNext: playNext)
+        PlayerSession(playback: current, chrome: chrome, watchStore: watchStore, onNext: playNext,
+                      findAlternative: findAlternative,
+                      // Mesma tela (e tela cheia), sessão nova da mpv.
+                      onAlternative: { current = $0 })
             .id(current.id)
             .onAppear { chrome.start(onClose: onClose) }
             // Sempre que o player sai da tela: solta monitor, observers e cursor (a mpv para na sessão).
@@ -65,8 +86,11 @@ private struct PlayerSession: View {
     let chrome: PlayerChrome
     let watchStore: WatchStore?
     let onNext: () -> Void
+    let findAlternative: AlternativeSearch?
+    let onAlternative: (Playback) -> Void
 
     @State private var model = PlayerModel()
+    @State private var alternative: AlternativeState = .idle
     /// Gravação do progresso e encerramento da sessão (dono da tarefa periódica de 10s).
     @State private var recorder = ProgressRecorder()
     @State private var scrubValue: Double?
@@ -102,7 +126,7 @@ private struct PlayerSession: View {
         }
         .ignoresSafeArea()
         .onAppear {
-            model.start(url: url, title: title, startAt: playback.watch?.startAt)
+            model.start(url: url, title: title, startAt: playback.effectiveStartAt)
             recorder.begin(model: model, context: playback.watch, store: watchStore)
             // O chrome chama o finish também no ⌘W (onDisappear pode não vir com a janela fechando).
             chrome.attach(model) { [recorder] in recorder.finish() }
@@ -163,15 +187,54 @@ private struct PlayerSession: View {
 
     private func failure(_ message: String) -> some View {
         CinemaEmptyState(symbol: "exclamationmark.triangle", title: "Não foi possível reproduzir", message: message) {
-            HStack(spacing: 12) {
-                Button("Voltar") { chrome.requestClose() }
-                    .buttonStyle(TungstenButtonStyle())
-                Button("Abrir no IINA") { openInIINA() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    Button("Voltar") { chrome.requestClose() }
+                        .buttonStyle(TungstenButtonStyle())
+                    if findAlternative != nil, playback.lookup != nil {
+                        Button {
+                            tryAlternative()
+                        } label: {
+                            if alternative == .searching {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Procurando…")
+                                }
+                            } else {
+                                Label("Tentar em outra lista", systemImage: "arrow.triangle.branch")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .disabled(alternative == .searching)
+                    }
+                    Button("Abrir no IINA") { openInIINA() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+                if alternative == .notFound {
+                    Text("Não encontramos este título nas outras listas.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.dim)
+                }
             }
         }
         .background(Theme.velvet)
+    }
+
+    private enum AlternativeState { case idle, searching, notFound }
+
+    private func tryAlternative() {
+        guard let findAlternative, alternative != .searching else { return }
+        alternative = .searching
+        Task {
+            // Achou: a PlayerView troca de sessão (esta some). Não achou: avisa aqui mesmo.
+            if let found = await findAlternative(playback) {
+                onAlternative(found)
+            } else {
+                alternative = .notFound
+            }
+        }
     }
 
     // MARK: - Controles
@@ -201,6 +264,14 @@ private struct PlayerSession: View {
             Text(title)
                 .font(Theme.section)
                 .lineLimit(1)
+            if let source = playback.sourceListName {
+                Label("Da lista \(source)", systemImage: "arrow.triangle.branch")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .help("A lista em uso não abriu este vídeo; ele está tocando pela lista \(source).")
+            }
             Spacer()
             if let next = playback.next {
                 Button { onNext() } label: {

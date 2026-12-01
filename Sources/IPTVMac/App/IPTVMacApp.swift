@@ -38,8 +38,24 @@ struct RootView: View {
                         .transition(.opacity)
                 }
             }
+
+            // Nunca por cima de um vídeo: o failover também espera o player fechar.
+            if session.phase == .loggedIn, !session.isPlaybackActive {
+                if session.allListsDown {
+                    ListsOutageView()
+                        .transition(.opacity)
+                        .zIndex(2)
+                } else if let notice = session.failoverNotice, !notice.isHidden {
+                    FailoverBanner(notice: notice)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(2)
+                }
+            }
         }
         .animation(.easeInOut(duration: 0.25), value: session.phase)
+        .animation(.easeOut(duration: 0.25), value: session.failoverNotice)
+        .animation(.easeOut(duration: 0.25), value: session.allListsDown)
         // A janela já está na tela; o Keychain é lido fora da main thread.
         .task { session.restore() }
     }

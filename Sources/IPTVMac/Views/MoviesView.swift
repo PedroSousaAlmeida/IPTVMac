@@ -10,7 +10,7 @@ struct MoviesView: View {
     var body: some View {
         Group {
             if let library {
-                LibraryBrowser(library: library) { session.logout() }
+                LibraryBrowser(library: library)
                     // Biblioteca nova (outra conta) = navegador novo: zera detalhes, player e caches de infos.
                     .id(ObjectIdentifier(library))
             } else {
@@ -20,7 +20,9 @@ struct MoviesView: View {
         // Uma biblioteca por conta: se as credenciais mudarem, recria (e lê o cache da nova conta).
         .task(id: client.credentials) {
             library?.cancelLoads()
-            library = Library(client: client)
+            let credentials = client.credentials
+            // Catálogo que falha ao atualizar avisa a sessão, que confere se a lista caiu (failover).
+            library = Library(client: client) { [weak session] in session?.reportFailure(of: credentials) }
         }
     }
 }
@@ -40,7 +42,7 @@ final class Library {
     let guide: EPGStore
     private var loads: [Task<Void, Never>] = []
 
-    init(client: XtreamClient) {
+    init(client: XtreamClient, onFailure: (@MainActor () -> Void)? = nil) {
         self.client = client
         watch = WatchStore(accountKey: CatalogCache.key(for: client.credentials))
         watch.reload()
@@ -51,6 +53,9 @@ final class Library {
         seriesInfo = SeriesInfoStore(client: client)
         live = LiveCatalog(client: client, history: watch.history)
         guide = EPGStore(client: client)
+        movies.onRefreshFailure = onFailure
+        series.onRefreshFailure = onFailure
+        live.onRefreshFailure = onFailure
     }
 
     /// Task própria (não a `.task` da View): trocar de seção no meio do download não cancela a
@@ -85,7 +90,6 @@ final class Library {
 /// Seção visível + player por cima da janela inteira.
 private struct LibraryBrowser: View {
     let library: Library
-    let onLogout: () -> Void
 
     @Environment(SessionStore.self) private var session
     @AppStorage("library.section") private var section: LibrarySection = .movies
@@ -108,7 +112,8 @@ private struct LibraryBrowser: View {
             if let playing {
                 // Por cima de sidebar e grade, sem toolbar. Sair volta para detalhes ou grade.
                 // O histórico é recarregado pela própria sessão do player, depois da gravação final.
-                PlayerView(playback: playing, watchStore: library.watch) {
+                PlayerView(playback: playing, watchStore: library.watch,
+                           findAlternative: session.lists.count > 1 ? alternativeSearch : nil) {
                     self.playing = nil
                 }
                     .id(playing.id)
@@ -127,7 +132,12 @@ private struct LibraryBrowser: View {
         .toolbar(isPlaying ? .hidden : .automatic, for: .windowToolbar)
         .onChange(of: section, initial: true) { library.start(section) }
         .onChange(of: session.catalogRefreshRequest) { library.refreshStarted() }
-        .onDisappear { library.cancelLoads() }
+        // O failover automático espera o vídeo acabar (nunca troca de lista no meio dele).
+        .onChange(of: isPlaying, initial: true) { session.isPlaybackActive = isPlaying }
+        .onDisappear {
+            library.cancelLoads()
+            session.isPlaybackActive = false
+        }
         .alert(
             "Não foi possível abrir no IINA",
             isPresented: Binding(get: { iinaError != nil }, set: { if !$0 { iinaError = nil } }),
@@ -144,7 +154,7 @@ private struct LibraryBrowser: View {
         switch section {
         case .movies:
             CatalogBrowser(catalog: library.movies, section: $section, watch: library.watch,
-                           isPlaying: isPlaying, onLogout: onLogout,
+                           isPlaying: isPlaying,
                            quickPlay: { movie, startAt in play(moviePlayback(movie, startAt: startAt)) }) { movie, _ in
                 let progress = library.watch.progress(for: WatchKey(kind: .movie, id: movie.id))
                 MovieDetailView(movie: movie, store: library.movieInfo, progress: progress,
@@ -156,7 +166,7 @@ private struct LibraryBrowser: View {
             }
         case .series:
             CatalogBrowser(catalog: library.series, section: $section, watch: library.watch,
-                           isPlaying: isPlaying, onLogout: onLogout, quickPlay: nil) { series, resume in
+                           isPlaying: isPlaying, quickPlay: nil) { series, resume in
                 SeriesDetailView(series: series, store: library.seriesInfo, client: client,
                                  watch: library.watch, resume: resume,
                                  onPlay: { play($0) },
@@ -166,7 +176,7 @@ private struct LibraryBrowser: View {
             }
         case .live:
             LiveBrowser(catalog: library.live, epg: library.guide, section: $section,
-                        isPlaying: isPlaying, onLogout: onLogout) { channel, list in
+                        isPlaying: isPlaying) { channel, list in
                 playLive(channel, in: list)
             }
         }
@@ -187,7 +197,33 @@ private struct LibraryBrowser: View {
     private func moviePlayback(_ movie: Movie, startAt: Double?) -> Playback {
         let context = WatchContext(key: WatchKey(kind: .movie, id: movie.id), title: movie.name,
                                    posterURL: movie.posterURL, seriesID: nil, startAt: startAt)
-        return Playback(title: movie.name, url: client.streamURL(for: movie), watch: context)
+        var playback = Playback(title: movie.name, url: client.streamURL(for: movie), watch: context)
+        playback.lookup = .movie(title: movie.name)
+        return playback
+    }
+
+    /// "Tentar em outra lista": o mesmo título nas outras listas, por prioridade (cache em disco;
+    /// sem cache, baixa com limite). O vídeo de outra lista não grava histórico (os ids são de lá).
+    private var alternativeSearch: AlternativeSearch {
+        { [session] playback in await Self.findAlternative(for: playback, session: session) }
+    }
+
+    private static func findAlternative(for playback: Playback, session: SessionStore) async -> Playback? {
+        guard let lookup = playback.lookup else { return nil }
+        var tried = playback.triedListIDs
+        if let active = session.activeListID { tried.insert(active) }
+        let lists = session.lists.filter { !tried.contains($0.id) }
+        guard !lists.isEmpty,
+              let hit = await Task.detached(priority: .userInitiated, operation: {
+                  await AlternativeFinder().find(lookup, in: lists)
+              }).value
+        else { return nil }
+        var result = Playback(title: playback.title, url: hit.streamURL)
+        result.startAt = playback.effectiveStartAt
+        result.lookup = lookup
+        result.triedListIDs = tried.union([hit.list.id])
+        result.sourceListName = hit.list.name
+        return result
     }
 
     private func play(_ playback: Playback) {
@@ -220,7 +256,6 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
     @Binding var section: LibrarySection
     let watch: WatchStore
     let isPlaying: Bool
-    let onLogout: () -> Void
     /// Duplo clique/Assistir direto da grade (filmes), com a posição de onde retomar.
     /// nil (séries): abre os detalhes.
     let quickPlay: ((Item, Double?) -> Void)?
@@ -322,8 +357,6 @@ private struct CatalogBrowser<Item: CatalogItem, Detail: View>: View {
         .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
         .toolbar {
             SettingsButton()
-            Button("Sair", systemImage: "rectangle.portrait.and.arrow.right", action: onLogout)
-                .help("Sair desta conta")
         }
     }
 
@@ -704,11 +737,14 @@ struct SectionPicker: View {
     @Binding var section: LibrarySection
 
     var body: some View {
-        Picker("Seção", selection: $section) {
-            ForEach(LibrarySection.allCases) { Text($0.title).tag($0) }
+        VStack(spacing: 8) {
+            ListSwitcher()
+            Picker("Seção", selection: $section) {
+                ForEach(LibrarySection.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 8)

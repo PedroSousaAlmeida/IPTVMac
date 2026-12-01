@@ -7,7 +7,6 @@ struct LiveBrowser: View {
     let epg: EPGStore
     @Binding var section: LibrarySection
     let isPlaying: Bool
-    let onLogout: () -> Void
     /// Canal escolhido + a lista em que ele está (categoria/busca atuais), para o zapping.
     let onPlay: (LiveChannel, [LiveChannel]) -> Void
 
@@ -68,8 +67,6 @@ struct LiveBrowser: View {
         .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
         .toolbar {
             SettingsButton()
-            Button("Sair", systemImage: "rectangle.portrait.and.arrow.right", action: onLogout)
-                .help("Sair desta conta")
         }
     }
 

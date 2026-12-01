@@ -360,6 +360,7 @@ struct SeriesDetailView: View {
                                    seriesID: series.id, startAt: startAt)
         var result = Playback(title: historyTitle(series, episode), url: client.streamURL(for: episode),
                               watch: context)
+        result.lookup = .episode(seriesTitle: series.name, season: episode.season, episode: episode.number)
         // Próximo = o primeiro não visto depois deste (se todos os seguintes já foram vistos, o seguinte mesmo).
         let after = list.indices.dropFirst(index + 1)
         let unwatched = after.first { watch.progress(for: WatchKey(kind: .episode, id: list[$0].id))?.watched != true }

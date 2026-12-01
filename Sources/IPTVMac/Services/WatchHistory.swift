@@ -143,6 +143,15 @@ actor WatchHistory {
         URL.applicationSupportDirectory.appending(component: "IPTVMac", directoryHint: .isDirectory)
     }
 
+    /// Apaga o banco de uma conta (lista removida com "apagar histórico"), com os arquivos do WAL.
+    /// Síncrono: chame fora da main thread.
+    nonisolated static func deleteFiles(accountKey: String, directory: URL? = nil) {
+        let base = (directory ?? defaultDirectory).appending(component: "history-\(accountKey).sqlite")
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(at: URL(filePath: base.path(percentEncoded: false) + suffix))
+        }
+    }
+
     // MARK: - Leitura
 
     func progress(for key: WatchKey) -> WatchProgress? {
