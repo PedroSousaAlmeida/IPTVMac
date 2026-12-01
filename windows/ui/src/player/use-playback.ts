@@ -1,5 +1,12 @@
 import { useSyncExternalStore } from 'react';
-import { appData, flushUserData, saveProgress, setLastChannel } from '@tv/data';
+import {
+  appData,
+  findAlternative,
+  flushUserData,
+  otherListCount,
+  saveProgress,
+  setLastChannel,
+} from '@tv/data';
 import { FallbackPlayer } from '@tv/player/fallback-player';
 import { Html5Adapter } from '@tv/player/html5-adapter';
 import { MpvAdapter, MpvUnavailableError } from '@tv/player/mpv-adapter';
@@ -46,6 +53,8 @@ export function playback(): PlaybackController {
     creds: () => appData().session.getSnapshot().creds,
     saveProgress,
     setLastChannel,
+    findAlternative,
+    otherListCount,
     flush: () => {
       void flushUserData();
     },

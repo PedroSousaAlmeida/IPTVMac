@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Credentials, Episode, LiveChannel, Movie, Series } from '@tv/api';
-import type { SaveProgressInput } from '@tv/data';
+import type { AlternativeHit, MediaLookup, SaveProgressInput } from '@tv/data';
 import {
   Emitter,
   type OpenOptions,
@@ -74,7 +74,15 @@ const CHANNELS: LiveChannel[] = [
   { id: 3, number: 3, name: 'Canal Três', hasArchive: false },
 ];
 
-function setup() {
+interface AltOptions {
+  /** Resposta da busca em outra lista (por chamada); sem, a busca não está ligada. */
+  hits?: (AlternativeHit | null)[];
+  lists?: number;
+}
+
+function setup(alt: AltOptions = {}) {
+  const lookups: { lookup: MediaLookup; exclude: readonly string[] }[] = [];
+  const pending: ((hit: AlternativeHit | null) => void)[] = [];
   const players: FakePlayer[] = [];
   const saved: SaveProgressInput[] = [];
   const lastChannels: number[] = [];
@@ -91,6 +99,17 @@ function setup() {
     flush: () => {
       flushes++;
     },
+    ...(alt.hits
+      ? {
+          findAlternative: (lookup: MediaLookup, o: { exclude: readonly string[] }) => {
+            lookups.push({ lookup, exclude: o.exclude });
+            return new Promise<AlternativeHit | null>((resolve) => {
+              pending.push(resolve);
+            });
+          },
+          otherListCount: (exclude: readonly string[]) => (alt.lists ?? 2) - exclude.length,
+        }
+      : {}),
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (id) => {
       window.clearInterval(id);
@@ -101,7 +120,23 @@ function setup() {
     if (!p) throw new Error('sem player');
     return p;
   };
-  return { controller, players, player, saved, lastChannels, flushes: () => flushes };
+  /** Responde a busca pendente com o próximo de `alt.hits`. */
+  const answer = async () => {
+    const hit = alt.hits?.shift() ?? null;
+    pending.shift()?.(hit);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  return {
+    controller,
+    players,
+    player,
+    saved,
+    lastChannels,
+    flushes: () => flushes,
+    lookups,
+    answer,
+  };
 }
 
 beforeEach(() => {
@@ -268,5 +303,131 @@ describe('PlaybackController', () => {
     t.player().emitter.emit('error', 'unsupported');
     t.controller.retry();
     expect(t.player().opened).toHaveLength(2);
+  });
+});
+
+describe('Tentar em outra lista', () => {
+  const listB = {
+    id: 'b',
+    name: 'Reserva',
+    creds: { server: 'http://b:80', username: 'ub', password: 'pb' },
+  };
+  const listC = {
+    ...listB,
+    id: 'c',
+    name: 'Terceira',
+    creds: { ...listB.creds, server: 'http://c:80' },
+  };
+
+  it('erro no filme: acha na outra lista, toca de lá retomando a posição e não grava histórico', async () => {
+    const t = setup({
+      hits: [{ list: listB, kind: 'movie', movie: { ...MOVIE, id: 900, ext: 'mp4' } }],
+    });
+    t.controller.play({ kind: 'movie', movie: MOVIE, startAt: 120 });
+    t.player().emitter.emit('error', 'network');
+    expect(t.controller.getSnapshot()).toMatchObject({ status: 'error', canTryOtherList: true });
+
+    t.controller.tryOtherList();
+    expect(t.controller.getSnapshot().altSearch).toBe('searching');
+    expect(t.lookups[0]).toEqual({ lookup: { kind: 'movie', title: 'Duna' }, exclude: [] });
+    await t.answer();
+
+    const s = t.controller.getSnapshot();
+    expect(s).toMatchObject({ status: 'loading', fromList: 'Reserva', altSearch: 'idle' });
+    expect(t.player().opened.at(-1)).toMatchObject({
+      url: 'http://b:80/movie/ub/pb/900.mp4',
+      options: { startAt: 120 },
+    });
+    t.player().emitter.emit('time', 300);
+    t.controller.stop();
+    expect(t.saved).toEqual([]);
+  });
+
+  it('a outra também falhou: tenta as que faltam; sem mais listas o botão some', async () => {
+    const t = setup({
+      lists: 2,
+      hits: [
+        { list: listB, kind: 'movie', movie: MOVIE },
+        { list: listC, kind: 'movie', movie: MOVIE },
+      ],
+    });
+    t.controller.play({ kind: 'movie', movie: MOVIE, startAt: 0 });
+    t.player().emitter.emit('error', 'network');
+    t.controller.tryOtherList();
+    await t.answer();
+    t.player().emitter.emit('error', 'decode');
+    expect(t.controller.getSnapshot().canTryOtherList).toBe(true);
+    t.controller.tryOtherList();
+    expect(t.lookups[1]?.exclude).toEqual(['b']);
+    await t.answer();
+    expect(t.controller.getSnapshot().fromList).toBe('Terceira');
+    t.player().emitter.emit('error', 'decode');
+    expect(t.controller.getSnapshot().canTryOtherList).toBe(false);
+  });
+
+  it('não achou: mensagem e sem o botão; cancelar volta ao erro', async () => {
+    const t = setup({ hits: [null] });
+    t.controller.play({
+      kind: 'episode',
+      series: SERIES,
+      episodes: EPISODES,
+      index: 1,
+      startAt: 0,
+    });
+    t.player().emitter.emit('error', 'network');
+    t.controller.tryOtherList();
+    expect(t.lookups[0]?.lookup).toEqual({
+      kind: 'episode',
+      seriesTitle: 'Dark',
+      season: 1,
+      episode: 2,
+    });
+    await t.answer();
+    expect(t.controller.getSnapshot()).toMatchObject({
+      status: 'error',
+      altSearch: 'notFound',
+      canTryOtherList: false,
+    });
+
+    const u = setup({ hits: [{ list: listB, kind: 'movie', movie: MOVIE }] });
+    u.controller.play({ kind: 'movie', movie: MOVIE, startAt: 0 });
+    u.player().emitter.emit('error', 'network');
+    u.controller.tryOtherList();
+    u.controller.cancelOtherList();
+    await u.answer();
+    expect(u.controller.getSnapshot()).toMatchObject({ status: 'error', altSearch: 'idle' });
+    expect(u.player().opened).toHaveLength(1);
+  });
+
+  it('ao vivo e sem busca ligada: não oferece', () => {
+    const t = setup();
+    t.controller.play({ kind: 'movie', movie: MOVIE, startAt: 0 });
+    t.player().emitter.emit('error', 'network');
+    expect(t.controller.getSnapshot().canTryOtherList).toBe(false);
+    const u = setup({ hits: [] });
+    u.controller.play({ kind: 'live', channels: CHANNELS, index: 0 });
+    u.player().emitter.emit('error', 'network');
+    u.player().emitter.emit('error', 'network');
+    expect(u.controller.getSnapshot().canTryOtherList).toBe(false);
+  });
+
+  it('próximo item volta para a lista em uso', async () => {
+    const t = setup({
+      hits: [{ list: listB, kind: 'episode', series: SERIES, episode: EPISODES[0] as Episode }],
+    });
+    t.controller.play({
+      kind: 'episode',
+      series: SERIES,
+      episodes: EPISODES,
+      index: 0,
+      startAt: 0,
+    });
+    t.player().emitter.emit('error', 'network');
+    t.controller.tryOtherList();
+    await t.answer();
+    expect(t.controller.getSnapshot().fromList).toBe('Reserva');
+    t.controller.playNext();
+    expect(t.controller.getSnapshot().fromList).toBeUndefined();
+    expect(t.player().opened.at(-1)?.url).toBe('http://srv:80/series/u/p/502.mp4');
   });
 });

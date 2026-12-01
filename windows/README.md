@@ -83,13 +83,43 @@ Já tinha instalado a versão anterior (pasta `Programs\iptv-desktop`)? Desinsta
   **F** = tela cheia, **S** = engrenagem, **I** = informações técnicas, botão direito = menu da uosc, **Esc** (ou Backspace) fecha o vídeo e volta ao
   app. ↑/↓, Page Up/Down, Enter e números vão para o app (trocar de canal no ao vivo).
 
+## Atualização (com aviso)
+
+O app procura versão nova **ao abrir e a cada 6 h** com ele aberto (`updater.mjs`, com o
+`electron-updater`). Achou: faixa no canto de baixo "Nova versão X disponível · **Atualizar
+agora** / **Depois**". Atualizar baixa com progresso e abre o assistente do instalador (o usuário
+clica Próximo/Instalar), fechando o app; Depois esconde essa versão até reabrir o app. Nunca baixa
+nem instala sozinho. Em Configurações → Atalhos e sobre: versão atual e "Procurar atualização".
+Só no app instalado no Windows (em dev e no Mac fica desligado).
+
+**De onde baixa:** provedor `generic` na release **fixa** `win-latest`
+(`https://github.com/PedroSousaAlmeida/IPTVMac/releases/download/win-latest/latest.yml`, gravado
+no `app-update.yml` pelo `build.publish`). O provedor `github` foi descartado: ele lê a "Latest"
+do repositório, que é a do Mac (`v*`), e `channel`/`releaseType` não filtram por prefixo de tag
+(`win-v*`, `tv-v*`). App sem assinatura: o `app-update.yml` sai **sem `publisherName`**, e sem ele
+o electron-updater não exige assinatura do instalador (o `check-dist` confere).
+
+**Publicar** (no Mac, com `gh auth login` feito):
+
+```bash
+cd windows
+npm run release -- 0.2.1          # ou patch / minor / major; sobe o package.json, gera e publica
+npm run release -- 0.2.1 --dry-run  # gera e confere, só mostra os comandos do gh
+npm run release -- --skip-build   # publica o que já está em dist/ (versão do package.json)
+```
+
+Cria a release `win-v<versão>` (instalador, `.blockmap`, `latest.yml`) e atualiza `win-latest`
+(troca o `latest.yml` e o instalador; mantém os `.blockmap` antigos para o download diferencial).
+As duas com `--latest=false`, para a "Latest" do repositório continuar sendo a do Mac. Não apague
+a `win-latest`. Quem tem a 0.1.0 (sem atualização) precisa instalar a 0.2.0 à mão uma vez.
+
 ## Limites
 
 - Player em janela separada: o painel do app (próximo episódio etc.) fica atrás da janela da
   mpv; áudio e legenda trocam pelos botões da uosc (ou `#` e `j`).
   Em erro ou fim do vídeo a janela da mpv fecha e o app mostra a mensagem/contagem.
-- Sem atualização automática (a casca de atualização da TV não é usada aqui): para atualizar,
-  gere e instale um novo instalador por cima.
+- Atualização só pela release `win-latest` (ver "Atualização"); a casca de atualização da TV não
+  é usada aqui.
 - Sem assinatura de código (aviso do SmartScreen acima).
 - Testado só por build/testes no Mac; não foi aberto num Windows de verdade.
 
@@ -99,6 +129,8 @@ Já tinha instalado a versão anterior (pasta `Programs\iptv-desktop`)? Desinsta
   plataforma/gênero, fileiras do Início em `home.ts`, opções da lista de Categoria em `categories.ts`) e `src/player/playback.ts` (tela "Tocando", progresso, próximo episódio)
   têm testes Vitest; `scripts/screenshots.mjs` gera as screenshots sem janela.
 - `main.mjs`: processo principal (janela travada, CORS, User-Agent do Chrome, IPC da mpv).
+- `updater.mjs`: atualização com aviso (electron-updater; IPC só check/download/install).
+- `scripts/release.mjs`: `npm run release` (gera e publica com `gh release`).
 - `mpv-controller.mjs`: abre a mpv, fala com o pipe IPC, lista permitida de comandos.
 - `preload.cjs`: ponte `window.iptvDesktop` (tipos em `../tv/src/types/desktop.d.ts`).
 - `mpv-config/`: `mpv.conf`, `input.conf`, `script-opts/uosc.conf` e `scripts/iptv-info.lua`

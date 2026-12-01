@@ -2,7 +2,7 @@
   "name": "iptv-desktop",
   "productName": "IPTV",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "App M.E.U para Windows: interface de notebook (windows/ui) num Electron, com a mpv como player",
   "author": "IPTV",
   "type": "module",
@@ -19,9 +19,10 @@
     "check": "tsc -p tsconfig.json",
     "test": "node --test \"test/*.test.mjs\"",
     "shots": "npm --prefix ui run build && npm --prefix ui run shots",
-    "dist": "npm run check && npm test && npm run check:ui && npm run build:app && npm run fetch:mpv && npm run fetch:uosc && npm run icon && npm run installer-art && electron-builder --win --x64 && node scripts/check-dist.mjs",
+    "dist": "npm run check && npm test && npm run check:ui && npm run build:app && npm run fetch:mpv && npm run fetch:uosc && npm run icon && npm run installer-art && electron-builder --win --x64 --publish never && node scripts/check-dist.mjs",
     "start": "npm run build:app && npm run fetch:uosc && electron .",
-    "installer-art": "swift scripts/make-installer-art.swift ../tv/tizen/icon.png build"
+    "installer-art": "swift scripts/make-installer-art.swift ../tv/tizen/icon.png build",
+    "release": "node scripts/release.mjs"
   },
   "build": {
     "appId": "com.local.iptv",
@@ -35,6 +36,7 @@
       "main.mjs",
       "mpv-controller.mjs",
       "preload.cjs",
+      "updater.mjs",
       "app/**/*",
       "package.json"
     ],
@@ -107,7 +109,14 @@
     "extraMetadata": {
       "name": "IPTV"
     },
-    "executableName": "IPTV"
+    "executableName": "IPTV",
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/PedroSousaAlmeida/IPTVMac/releases/download/win-latest/",
+        "channel": "latest"
+      }
+    ]
   },
   "devDependencies": {
     "@electron/asar": "^3.4.1",
@@ -117,5 +126,8 @@
     "electron-builder": "^26.18.1",
     "resedit": "^3.1.1",
     "typescript": "~6.0.3"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

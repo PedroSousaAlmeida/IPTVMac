@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { appData, useSession } from '@tv/data';
 import { dialogOpen } from './components/common';
 import { FailoverStrip } from './components/failover-strip';
+import { OutageNotice } from './components/outage-notice';
+import { UpdateBanner } from './components/update-banner';
 import { TABS, type Tab } from './components/top-bar';
 import { HomeSection } from './screens/home';
 import { LiveSection, VodSection } from './screens/library';
@@ -94,6 +96,13 @@ export function App() {
         {section}
       </div>
       <FailoverStrip hidden={playing} />
+      <UpdateBanner hidden={playing} />
+      <OutageNotice
+        hidden={playing || settings !== null}
+        onOpenLists={() => {
+          setSettings('lists');
+        }}
+      />
       <NowPlaying />
       {settings && (
         <SettingsDialog

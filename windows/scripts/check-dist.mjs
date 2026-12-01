@@ -109,6 +109,48 @@ if (existsSync(join(cfg, 'script-opts', 'uosc.conf'))) {
   );
 }
 
+/** electron-updater e dependências (de `npm ls --omit=dev --all`). */
+const UPDATER_MODULES = [
+  'electron-updater',
+  'builder-util-runtime',
+  'debug',
+  'ms',
+  'sax',
+  'fs-extra',
+  'graceful-fs',
+  'jsonfile',
+  'universalify',
+  'js-yaml',
+  'argparse',
+  'lazy-val',
+  'lodash.escaperegexp',
+  'lodash.isequal',
+  'semver',
+  'tiny-typed-emitter',
+];
+
+// Atualização: generic na release fixa win-latest, sem publisherName (app sem assinatura: com
+// publisherName o electron-updater exigiria assinatura e recusaria o instalador).
+const updateYml = join(unpacked, 'resources', 'app-update.yml');
+if (existsSync(updateYml)) {
+  const yml = readFileSync(updateYml, 'utf8');
+  check(
+    /^provider: generic$/m.test(yml) &&
+      yml.includes('https://github.com/PedroSousaAlmeida/IPTVMac/releases/download/win-latest'),
+    'app-update.yml: generic em win-latest',
+  );
+  check(!/publisherName/.test(yml), 'app-update.yml sem publisherName (instalador sem assinatura)');
+} else {
+  check(false, 'resources/app-update.yml');
+}
+const latestYml = join(dist, 'latest.yml');
+check(
+  existsSync(latestYml) &&
+    readFileSync(latestYml, 'utf8').includes(`MEU-Setup-${version}.exe`) &&
+    existsSync(join(dist, `MEU-Setup-${version}.exe.blockmap`)),
+  'latest.yml + .blockmap do instalador (para publicar)',
+);
+
 const asar = join(unpacked, 'resources', 'app.asar');
 if (existsSync(asar)) {
   const files = listPackage(asar, { isPack: false }).map((f) => f.replace(/\\/g, '/'));
@@ -125,7 +167,18 @@ if (existsSync(asar)) {
     files.some((f) => /^\/app\/assets\/index-.*\.js$/.test(f)),
     'app.asar/app/assets/index-*.js',
   );
-  check(!files.some((f) => f.startsWith('/node_modules/')), 'app.asar sem node_modules');
+  // Só o electron-updater (e o que ele puxa) entra em node_modules; nada do resto do projeto.
+  const modules = new Set(
+    files
+      .filter((f) => f.startsWith('/node_modules/'))
+      .map((f) => f.split('/').slice(2, f.split('/')[2]?.startsWith('@') ? 4 : 3).join('/'))
+      .filter(Boolean),
+  );
+  check(modules.has('electron-updater'), 'app.asar com electron-updater');
+  const allowed = new Set(UPDATER_MODULES);
+  const extra = [...modules].filter((m) => !allowed.has(m));
+  check(extra.length === 0, `app.asar só com as dependências do updater${extra.length ? ` (sobrou: ${extra.join(', ')})` : ''}`);
+  check(files.includes('/updater.mjs'), 'app.asar/updater.mjs');
   const html = extractFile(asar, 'app/index.html').toString('utf8');
   check(!html.includes('$WEBAPIS'), 'app/index.html sem $WEBAPIS');
   check(

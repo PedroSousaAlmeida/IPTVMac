@@ -1066,6 +1066,21 @@ button {
 .np-error {
   color: var(--danger);
 }
+/* "Tentar em outra lista": tocando de outra lista. */
+.np-from-list {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border-left: 3px solid var(--tungsten);
+  background: var(--velvet-high);
+  color: var(--screen);
+  font-size: 13px;
+}
+/* "Nenhuma das suas listas respondeu" / "Sem internet". */
+.outage-text {
+  margin: 0;
+  color: var(--dim);
+  line-height: 1.5;
+}
 .video-host {
   position: relative;
   width: min(960px, 86vw);
@@ -2104,4 +2119,43 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Atualização: faixa no canto de baixo (a do failover fica em cima). */
+.update-banner {
+  position: fixed;
+  bottom: 20px;
+  right: var(--gutter);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 2 * var(--gutter)));
+  padding: 8px 8px 8px 14px;
+  border-radius: 8px;
+  border-left: 4px solid var(--tungsten);
+  background: var(--velvet-high);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.update-banner.is-error {
+  border-left-color: var(--danger);
+}
+.update-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-progress {
+  flex: 0 0 140px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.update-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--tungsten);
+  transition: width 0.2s;
 }

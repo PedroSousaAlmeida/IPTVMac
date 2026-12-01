@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { playerErrorMessage } from '@tv/screens/player-logic';
+import { NOT_FOUND_ELSEWHERE, playerErrorMessage } from '@tv/screens/player-logic';
 import { formatDuration, fraction } from '@tv/ui/format';
 import { Icon } from '../components/icon';
 import { PosterArt } from '../components/poster';
@@ -8,6 +8,8 @@ import { playback, setVideoHost, usePlayback } from '../player/use-playback';
 
 function StatusLine({ state }: { state: PlaybackState }) {
   const live = state.request?.kind === 'live';
+  if (state.status === 'error' && state.altSearch === 'searching')
+    return <span className="np-status">PROCURANDO EM OUTRAS LISTAS…</span>;
   if (state.status === 'error')
     return <span className="np-status np-error">NÃO FOI POSSÍVEL REPRODUZIR</span>;
   if (state.status === 'countdown') return <span className="np-status">PRÓXIMO EPISÓDIO</span>;
@@ -92,6 +94,7 @@ export function NowPlaying() {
         {state.title}
       </h1>
       {state.subtitle && <div className="sub">{state.subtitle}</div>}
+      {state.fromList && <div className="np-from-list">Da lista {state.fromList}</div>}
 
       {vod && playingish && state.duration > 0 && (
         <div className="np-progress" aria-label="Progresso">
@@ -157,9 +160,33 @@ export function NowPlaying() {
         </div>
       )}
 
-      {state.status === 'error' && (
+      {state.status === 'error' && state.altSearch === 'searching' && (
         <>
-          <div className="sub np-error">{state.error ? playerErrorMessage(state.error) : ''}</div>
+          <div className="sub">A lista em uso continua a mesma.</div>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              autoFocus
+              onClick={() => {
+                c.cancelOtherList();
+              }}
+            >
+              Cancelar
+            </button>
+          </div>
+        </>
+      )}
+
+      {state.status === 'error' && state.altSearch !== 'searching' && (
+        <>
+          <div className="sub np-error">
+            {state.altSearch === 'notFound'
+              ? NOT_FOUND_ELSEWHERE
+              : state.error
+                ? playerErrorMessage(state.error)
+                : ''}
+          </div>
           <div className="actions">
             <button
               type="button"
@@ -172,6 +199,17 @@ export function NowPlaying() {
               <Icon name="refresh" size={14} />
               Tentar de novo
             </button>
+            {state.canTryOtherList && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  c.tryOtherList();
+                }}
+              >
+                Tentar em outra lista
+              </button>
+            )}
             <button
               type="button"
               className="btn"

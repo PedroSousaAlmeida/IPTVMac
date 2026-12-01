@@ -1,6 +1,13 @@
 import { liveStreamUrls, streamUrl } from '@tv/api';
 import type { Credentials, Episode, LiveChannel, Movie, MovieInfo, Series } from '@tv/api';
-import type { SaveProgressInput } from '@tv/data';
+import {
+  alternativeStreamUrl,
+  episodeLookup,
+  movieLookup,
+  type AlternativeHit,
+  type MediaLookup,
+  type SaveProgressInput,
+} from '@tv/data';
 import { Observable } from '@tv/data/observable';
 import type { OpenOptions, PlayerAdapter, PlayerErrorCode } from '@tv/player/player-adapter';
 import { episodeInfo, movieInfo } from '@tv/player/player-info';
@@ -51,6 +58,12 @@ export interface PlaybackState {
   nextTitle?: string;
   /** 'mpv' (janela própria) ou 'html5' (sem mpv: toca dentro da tela). */
   engine: PlayerAdapter['kind'] | null;
+  /** Tocando de outra lista ("Tentar em outra lista"): o nome dela. */
+  fromList?: string;
+  /** Busca do "Tentar em outra lista". */
+  altSearch: 'idle' | 'searching' | 'notFound';
+  /** Erro em filme/episódio e ainda há outra lista para tentar. */
+  canTryOtherList: boolean;
 }
 
 export const NEXT_EPISODE_SECS = 10;
@@ -61,6 +74,13 @@ export interface PlaybackDeps {
   saveProgress: (input: SaveProgressInput) => void;
   setLastChannel: (id: number) => void;
   flush: () => void;
+  /** "Tentar em outra lista" (padrão: sem). Ver tv/src/data/alternative-finder.ts. */
+  findAlternative?: (
+    lookup: MediaLookup,
+    options: { exclude: readonly string[]; signal: AbortSignal },
+  ) => Promise<AlternativeHit | null>;
+  /** Outras listas que ainda dá para tentar (fora a em uso e as de `exclude`). */
+  otherListCount?: (exclude: readonly string[]) => number;
   setInterval?: (fn: () => void, ms: number) => number;
   clearInterval?: (id: number) => void;
 }
@@ -75,6 +95,8 @@ const IDLE: PlaybackState = {
   buffering: false,
   countdown: 0,
   engine: null,
+  altSearch: 'idle',
+  canTryOtherList: false,
 };
 
 /** Título mostrado (nunca a URL). */
@@ -124,6 +146,11 @@ export class PlaybackController extends Observable<PlaybackState> {
   private lastSaved = 0;
   private triedM3u8 = false;
   private timer: number | null = null;
+  /** Tocando da outra lista (não grava histórico: os ids são de lá) e de onde retomar. */
+  private alternative: { hit: AlternativeHit; startAt: number } | null = null;
+  /** Listas já tentadas neste item. */
+  private tried: string[] = [];
+  private search: AbortController | null = null;
 
   constructor(deps: PlaybackDeps) {
     super(IDLE);
@@ -136,9 +163,17 @@ export class PlaybackController extends Observable<PlaybackState> {
 
   /** Abre o item (troca o que estiver tocando sem fechar a janela da mpv). */
   play(request: PlayRequest): void {
+    if (!this.deps.creds()) return;
+    // Grava o anterior antes (da outra lista não grava) e volta para a lista em uso.
+    this.persist();
+    this.resetAlternative();
+    this.start(request);
+  }
+
+  /** Abre `request` (pela outra lista, se `alternative`). Quem chama já gravou o progresso. */
+  private start(request: PlayRequest): void {
     const creds = this.deps.creds();
     if (!creds) return;
-    this.persist();
     this.stopCountdown();
     const player = this.ensurePlayer();
     const { title, subtitle } = requestTitles(request);
@@ -154,6 +189,7 @@ export class PlaybackController extends Observable<PlaybackState> {
       ...(posterUrl ? { posterUrl } : {}),
       buffering: true,
       engine: player.kind,
+      ...(this.alternative ? { fromList: this.alternative.hit.list.name } : {}),
     });
     const options = openOptions(request);
     if (request.kind === 'live') {
@@ -165,19 +201,68 @@ export class PlaybackController extends Observable<PlaybackState> {
       });
       return;
     }
-    const url =
-      request.kind === 'movie'
+    const alt = this.alternative;
+    const url = alt
+      ? alternativeStreamUrl(alt.hit)
+      : request.kind === 'movie'
         ? streamUrl(creds, 'movie', request.movie.id, request.movie.ext)
         : episodeUrl(creds, request);
     if (!url) return;
-    const startAt = request.startAt > 0 ? { startAt: request.startAt } : {};
+    const from = alt ? alt.startAt : request.startAt;
+    const startAt = from > 0 ? { startAt: from } : {};
     player.open(url, { ...options, ...startAt }).catch(() => undefined);
   }
 
-  /** "Tentar de novo" depois de erro. */
+  /** "Tentar de novo" depois de erro (na mesma lista de onde estava tocando). */
   retry(): void {
     const { request } = this.getSnapshot();
-    if (request) this.play(request);
+    if (!request) return;
+    this.persist();
+    this.start(request);
+  }
+
+  /**
+   * "Tentar em outra lista": procura o mesmo título nas outras listas (menos as já tentadas) e
+   * toca de lá, sem trocar a lista em uso e sem gravar histórico.
+   */
+  tryOtherList(): void {
+    const state = this.getSnapshot();
+    const request = state.request;
+    const find = this.deps.findAlternative;
+    if (!request || request.kind === 'live' || !find || state.altSearch === 'searching') return;
+    let lookup: MediaLookup;
+    if (request.kind === 'movie') lookup = movieLookup(request.movie);
+    else {
+      const ep = request.episodes[request.index];
+      if (!ep) return;
+      lookup = episodeLookup(request.series, ep);
+    }
+    // Retoma de onde estava (ou de onde o item ia começar).
+    const startAt = Math.max(state.time, this.alternative?.startAt ?? 0, request.startAt);
+    this.search?.abort();
+    const controller = new AbortController();
+    this.search = controller;
+    this.patch({ altSearch: 'searching' });
+    void find(lookup, { exclude: [...this.tried], signal: controller.signal }).then((hit) => {
+      if (controller.signal.aborted || this.getSnapshot().request !== request) return;
+      this.search = null;
+      if (!hit) {
+        this.patch({ altSearch: 'notFound', canTryOtherList: false });
+        return;
+      }
+      this.persist();
+      this.tried.push(hit.list.id);
+      this.alternative = { hit, startAt };
+      this.start(request);
+    });
+  }
+
+  /** "Cancelar" na busca em outra lista: volta ao erro. */
+  cancelOtherList(): void {
+    if (!this.search) return;
+    this.search.abort();
+    this.search = null;
+    this.patch({ altSearch: 'idle' });
   }
 
   /** "Parar": guarda o progresso e fecha a mpv. */
@@ -325,7 +410,25 @@ export class PlaybackController extends Observable<PlaybackState> {
         return;
       }
     }
-    this.patch({ status: 'error', error: code, buffering: false });
+    this.patch({
+      status: 'error',
+      error: code,
+      buffering: false,
+      canTryOtherList: this.canTryOtherList(),
+    });
+  }
+
+  private canTryOtherList(): boolean {
+    const { request } = this.getSnapshot();
+    if (!request || request.kind === 'live' || !this.deps.findAlternative) return false;
+    return (this.deps.otherListCount?.(this.tried) ?? 0) > 0;
+  }
+
+  private resetAlternative(): void {
+    this.search?.abort();
+    this.search = null;
+    this.alternative = null;
+    this.tried = [];
   }
 
   private stopCountdown(): void {
@@ -340,6 +443,7 @@ export class PlaybackController extends Observable<PlaybackState> {
   }
 
   private close(): void {
+    this.resetAlternative();
     this.stopCountdown();
     for (const off of this.offs.splice(0)) off();
     const player = this.player;
@@ -353,7 +457,8 @@ export class PlaybackController extends Observable<PlaybackState> {
   private persist(force = false): void {
     const s = this.getSnapshot();
     const req = s.request;
-    if (!req || req.kind === 'live') return;
+    // Da outra lista: os ids são de lá e gravariam progresso errado no histórico desta.
+    if (!req || req.kind === 'live' || this.alternative) return;
     if (s.time <= 0 && !force) return;
     if (req.kind === 'movie') {
       this.deps.saveProgress({

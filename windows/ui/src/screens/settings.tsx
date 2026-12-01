@@ -3,6 +3,8 @@ import { errorMessage, type AccountInfo } from '@tv/api';
 import { useSession, type AccountSummary } from '@tv/data';
 import { Dialog } from '../components/common';
 import { Icon, type IconName } from '../components/icon';
+import { updateMessage } from '../lib/updates';
+import { desktopUpdates, useDesktopUpdate } from '../lib/use-updates';
 import { ListForm } from './login';
 
 export type SettingsTab = 'lists' | 'account' | 'about';
@@ -282,6 +284,49 @@ const SHORTCUTS: readonly [string, string][] = [
   ['Na janela do vídeo', '←/→ 10 s · Shift+←/→ 30 s · espaço pausa · F tela cheia · Esc volta'],
 ];
 
+/** Versão instalada + "Procurar atualização" (só no app de Windows empacotado). */
+function UpdateSection() {
+  const state = useDesktopUpdate();
+  const updates = desktopUpdates();
+  const version = state?.current ?? window.iptvDesktop?.version ?? '';
+  const message = updateMessage(state);
+  const busy =
+    state?.status === 'checking' ||
+    state?.status === 'downloading' ||
+    state?.status === 'downloaded' ||
+    state?.status === 'installing';
+  return (
+    <div className="update-section" style={{ marginTop: 24 }}>
+      <p>
+        <strong>Versão atual {version || '—'}</strong>
+      </p>
+      {message && (
+        <p className="muted" role="status">
+          {message}
+        </p>
+      )}
+      {updates && state?.status !== 'disabled' && (
+        <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+          {state?.status === 'available' ? (
+            <button type="button" className="btn small" onClick={() => void updates.download()}>
+              Atualizar agora
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn small"
+              disabled={busy}
+              onClick={() => void updates.check()}
+            >
+              {state?.status === 'checking' ? 'Procurando…' : 'Procurar atualização'}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AboutTab() {
   const desktop = typeof window !== 'undefined' && window.iptvDesktop !== undefined;
   return (
@@ -295,10 +340,11 @@ function AboutTab() {
         ))}
       </dl>
       <p className="muted" style={{ marginTop: 24 }}>
-        M.E.U 0.1.0 · player{' '}
+        M.E.U · player{' '}
         {desktop ? 'mpv com a interface uosc, em janela própria' : '<video> do navegador'}. Filmes,
         séries e TV ao vivo via Xtream Codes.
       </p>
+      {desktop && <UpdateSection />}
     </>
   );
 }
