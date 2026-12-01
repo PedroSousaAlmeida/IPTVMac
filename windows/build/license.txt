@@ -1,0 +1,21 @@
+M.E.U - termos de uso
+
+Este aplicativo é de uso pessoal. Ele não vem com nenhum conteúdo: você usa a sua própria
+lista (servidor Xtream Codes ou link M3U), e o que é assistido é responsabilidade de quem usa.
+
+O programa é fornecido "como está", sem garantia de qualquer tipo, expressa ou implícita.
+Em nenhum caso o autor responde por danos decorrentes do uso.
+
+Componentes de terceiros incluídos:
+
+- mpv (player de vídeo), licença GPL v2 ou posterior.
+  Código-fonte: https://github.com/mpv-player/mpv
+  Build para Windows: https://github.com/shinchiro/mpv-winbuild-cmake
+
+- uosc (interface do player), licença LGPL v2.1.
+  Código-fonte: https://github.com/tomasklaen/uosc
+
+- Electron (janela do aplicativo), licença MIT.
+  https://github.com/electron/electron
+
+Ao clicar em "Aceito", você concorda com estes termos.

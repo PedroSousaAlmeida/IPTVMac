@@ -1,0 +1,9 @@
+node_modules/
+app/
+vendor/
+dist/
+build/icon.ico
+mpv-config/scripts/*
+!mpv-config/scripts/iptv-info.lua
+mpv-config/fonts/
+build/*.bmp

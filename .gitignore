@@ -1,5 +1,6 @@
 .build/
-build/
+# build/ do app do Mac (só na raiz; windows/build tem a licença e o installer.nsh versionados).
+/build/
 *.app
 .swiftpm/
 .DS_Store
@@ -21,3 +22,25 @@ tv/tizen/.buildResult/
 *.pem
 *.key
 *.csr
+
+# APK Android (keystore nunca no git).
+*.apk
+*.jks
+*.keystore
+
+# App de Windows (Electron): dependências, build do tv/, mpv baixada e pacotes.
+windows/node_modules/
+windows/app/
+windows/vendor/
+windows/dist/
+# Gerados no npm run dist (ícone e imagens do instalador).
+windows/build/icon.ico
+windows/build/*.bmp
+# uosc baixada por script e copiada para a pasta da mpv.
+windows/mpv-config/scripts/*
+!windows/mpv-config/scripts/iptv-info.lua
+windows/mpv-config/fonts/
+
+# Interface de notebook do app de Windows.
+windows/ui/node_modules/
+windows/ui/dist/

@@ -1,0 +1,121 @@
+{
+  "name": "iptv-desktop",
+  "productName": "IPTV",
+  "private": true,
+  "version": "0.1.0",
+  "description": "App M.E.U para Windows: interface de notebook (windows/ui) num Electron, com a mpv como player",
+  "author": "IPTV",
+  "type": "module",
+  "main": "main.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build:app": "npm --prefix ui run build",
+    "check:ui": "npm --prefix ui run lint && npm --prefix ui run typecheck && npm --prefix ui test",
+    "fetch:mpv": "node scripts/fetch-mpv.mjs",
+    "fetch:uosc": "node scripts/fetch-uosc.mjs",
+    "icon": "node scripts/make-icon.mjs",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.mjs\"",
+    "shots": "npm --prefix ui run build && npm --prefix ui run shots",
+    "dist": "npm run check && npm test && npm run check:ui && npm run build:app && npm run fetch:mpv && npm run fetch:uosc && npm run icon && npm run installer-art && electron-builder --win --x64 && node scripts/check-dist.mjs",
+    "start": "npm run build:app && npm run fetch:uosc && electron .",
+    "installer-art": "swift scripts/make-installer-art.swift ../tv/tizen/icon.png build"
+  },
+  "build": {
+    "appId": "com.local.iptv",
+    "productName": "M.E.U",
+    "copyright": "Uso pessoal",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "mpv-controller.mjs",
+      "preload.cjs",
+      "app/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/mpv",
+        "to": "mpv",
+        "filter": [
+          "mpv.exe",
+          "d3dcompiler_43.dll",
+          "mpv/**",
+          "IPTV-MPV-VERSION.txt"
+        ]
+      },
+      {
+        "from": "mpv-config",
+        "to": "mpv-config",
+        "filter": [
+          "**/*",
+          "!scripts/uosc/bin/ziggy-darwin",
+          "!scripts/uosc/bin/ziggy-linux"
+        ]
+      }
+    ],
+    "asar": true,
+    "afterPack": "./scripts/after-pack.mjs",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "MEU-${version}-win-x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "M.E.U",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": [
+        "pt_BR"
+      ],
+      "language": "1046",
+      "license": "build/license.txt",
+      "include": "build/installer.nsh",
+      "artifactName": "MEU-Setup-${version}.${ext}",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "extraMetadata": {
+      "name": "IPTV"
+    },
+    "executableName": "IPTV"
+  },
+  "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@types/node": "^22.20.7",
+    "7zip-bin": "^5.2.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.1",
+    "resedit": "^3.1.1",
+    "typescript": "~6.0.3"
+  }
+}
