@@ -1,4 +1,10 @@
-import type { ReleaseInfo, ReleaseSource, ShellBridge } from './contract.ts';
+import type {
+  PendingUpdate,
+  ReleaseInfo,
+  ReleaseSource,
+  ShellBridge,
+  UpdateCheckResult,
+} from './contract.ts';
 import {
   deleteReleases,
   loadState,
@@ -7,11 +13,13 @@ import {
   type ReleaseFiles,
 } from './release-store.ts';
 import {
+  approve,
   chooseRelease,
   EMPTY_STATE,
   markBad,
   markReady,
   MAX_TRIAL_ATTEMPTS,
+  pendingRelease,
   type ShellState,
 } from './release-state.ts';
 import { checkForUpdate, type ShellEnv, type UpdateConfig, type UpdateResult } from './updater.ts';
@@ -46,8 +54,15 @@ export interface ShellHandle {
   readonly source: ReleaseSource;
   /** Procura versão nova agora (ignorado se já houver uma busca em andamento). */
   checkNow(): Promise<UpdateResult>;
-  /** Já há versão nova baixada esperando a próxima abertura. */
+  /** Já há versão nova baixada esperando o OK do usuário. */
   hasPendingUpdate(): boolean;
+  /** Volta de muito tempo fora conta como nova abertura: esquece o "Depois" e pergunta de novo. */
+  remind(): void;
+}
+
+/** O que o app vê da versão pendente. */
+function toPending(r: ReleaseInfo): PendingUpdate {
+  return { version: r.version, build: r.build };
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T, host: ShellHost): Promise<T> {
@@ -84,7 +99,8 @@ async function persist(env: ShellEnv, state: ShellState, dropped: readonly strin
  * 2. confere de novo o hash dos arquivos baixados (falhou = versão ruim, escolhe outra);
  * 3. roda e espera o "pronto". Erro de script ou prazo estourado antes disso = falha:
  *    versão em teste vira ruim; última boa volta a "em teste" (mais uma chance); recarrega;
- * 4. depois do "pronto", procura versão nova em segundo plano. Ela roda na próxima abertura.
+ * 4. depois do "pronto", procura versão nova em segundo plano. Baixada, ela fica **pendente**:
+ *    o app pergunta ("Atualizar agora" / "Depois") e só com o OK ela roda (em teste, como sempre).
  * A rede nunca segura a abertura.
  */
 export async function bootShell(
@@ -115,15 +131,65 @@ export async function bootShell(
   let settled = false;
   let cancelTimer: () => void = () => undefined;
   let checking: Promise<UpdateResult> | null = null;
-  let pending = false;
+  // Versão baixada esperando o OK (cópia em memória: `pendingUpdate()` é síncrono).
+  let pending = pendingRelease(state, release, opts.factory, opts.shellVersion);
+  // "Depois" nesta abertura: não pergunta de novo até recarregar, voltar de longe ou o usuário
+  // procurar atualização.
+  let postponed = false;
+  const listeners = new Set<() => void>();
+
+  const notify = () => {
+    if (!pending || postponed) return;
+    for (const cb of Array.from(listeners)) {
+      try {
+        cb();
+      } catch {
+        // Erro no app não pode quebrar a casca.
+      }
+    }
+  };
+  const refreshPending = async () => {
+    const before = pending?.id;
+    pending = pendingRelease(await loadState(env.store), release, opts.factory, opts.shellVersion);
+    if (pending && pending.id !== before) notify();
+  };
 
   const checkNow = (): Promise<UpdateResult> => {
-    checking ??= checkForUpdate(env, opts).then((r) => {
-      if (r === 'installed') pending = true;
+    checking ??= checkForUpdate(env, opts).then(async (r) => {
+      if (r === 'installed') await refreshPending();
       checking = null;
       return r;
     });
     return checking;
+  };
+
+  const checkUpdate = async (): Promise<UpdateCheckResult> => {
+    postponed = false;
+    const r = await checkNow();
+    await refreshPending();
+    if (pending) return 'available';
+    switch (r) {
+      case 'disabled':
+      case 'offline':
+        return r;
+      case 'installed':
+      case 'up-to-date':
+        return 'up-to-date';
+      default:
+        return 'failed';
+    }
+  };
+
+  let applying = false;
+  const applyUpdate = () => {
+    const target = pending;
+    if (!target || applying) return;
+    applying = true;
+    void (async () => {
+      const current = await loadState(env.store);
+      await persist(env, approve(current, target.id), []);
+      host.reload();
+    })();
   };
   const scheduleCheck = () => {
     host.schedule(() => {
@@ -139,6 +205,7 @@ export async function bootShell(
       const current = await loadState(env.store);
       const next = markReady(current, release, source);
       await persist(env, next.state, next.dropped);
+      pending = pendingRelease(next.state, release, opts.factory, opts.shellVersion);
       scheduleCheck();
     })();
   };
@@ -177,6 +244,18 @@ export async function bootShell(
     shellVersion: opts.shellVersion,
     release: { id: release.id, source },
     ready: onReady,
+    pendingUpdate: () => (pending && !postponed ? toPending(pending) : null),
+    applyUpdate,
+    postponeUpdate: () => {
+      postponed = true;
+    },
+    checkUpdate,
+    onUpdateAvailable: (cb) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
   });
   host.onUncaughtError(onFail);
   cancelTimer = host.schedule(onFail, opts.readyTimeoutMs);
@@ -191,6 +270,10 @@ export async function bootShell(
     release,
     source,
     checkNow,
-    hasPendingUpdate: () => pending,
+    hasPendingUpdate: () => pending !== null,
+    remind: () => {
+      postponed = false;
+      notify();
+    },
   };
 }

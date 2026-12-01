@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { releaseId, type ReleaseInfo } from './contract.ts';
 import {
+  approve,
   chooseRelease,
   EMPTY_STATE,
   markBad,
   markReady,
   MAX_TRIAL_ATTEMPTS,
   parseState,
+  pendingRelease,
   registerInstall,
   shouldInstall,
   type ShellState,
@@ -33,9 +35,16 @@ describe('chooseRelease', () => {
     expect(c.release).toBe(FACTORY);
   });
 
-  it('versão nova ainda não confirmada roda em teste e conta a tentativa', () => {
+  it('versão nova baixada sem OK do usuário não roda', () => {
     const v2 = rel('0.2.0');
     const c = chooseRelease(state({ installed: [v2] }), FACTORY, SHELL);
+    expect(c.source).toBe('factory');
+    expect(c.state.installed).toEqual([v2]);
+  });
+
+  it('versão nova aprovada roda em teste e conta a tentativa', () => {
+    const v2 = rel('0.2.0');
+    const c = chooseRelease(state({ installed: [v2], approved: v2.id }), FACTORY, SHELL);
     expect(c.source).toBe('trial');
     expect(c.release.id).toBe(v2.id);
     expect(c.state.trial).toEqual({ id: v2.id, attempts: 1 });
@@ -168,5 +177,80 @@ describe('parseState', () => {
         trial: { id: 1 },
       }),
     ).toEqual(state({ installed: [v], bad: ['x'] }));
+  });
+});
+
+describe('pendente × aprovada', () => {
+  const v2 = rel('0.2.0');
+  const v3 = rel('0.3.0');
+
+  it('pendente é a mais nova baixada sem OK e mais nova que a que roda', () => {
+    const s = state({ installed: [v2, v3], good: v2.id });
+    expect(pendingRelease(s, v2, FACTORY, SHELL)?.id).toBe(v3.id);
+    expect(pendingRelease(s, v3, FACTORY, SHELL)).toBeNull();
+    expect(pendingRelease(state({ installed: [v2] }), FACTORY, FACTORY, SHELL)?.id).toBe(v2.id);
+  });
+
+  it('aprovada, ruim, em teste ou incompatível não é pendente', () => {
+    expect(
+      pendingRelease(state({ installed: [v2], approved: v2.id }), FACTORY, FACTORY, SHELL),
+    ).toBeNull();
+    expect(
+      pendingRelease(state({ installed: [v2], bad: [v2.id] }), FACTORY, FACTORY, SHELL),
+    ).toBeNull();
+    expect(
+      pendingRelease(
+        state({ installed: [v2], trial: { id: v2.id, attempts: 1 } }),
+        FACTORY,
+        FACTORY,
+        SHELL,
+      ),
+    ).toBeNull();
+    const future = rel('0.4.0', 1, 9);
+    expect(pendingRelease(state({ installed: [future] }), FACTORY, FACTORY, SHELL)).toBeNull();
+  });
+
+  it('aprovar só vale para versão baixada e não ruim', () => {
+    expect(approve(state({ installed: [v2] }), v2.id).approved).toBe(v2.id);
+    expect(approve(state({ installed: [v2] }), v3.id).approved).toBeNull();
+    expect(approve(state({ installed: [v2], bad: [v2.id] }), v2.id).approved).toBeNull();
+  });
+
+  it('com a boa rodando e a nova aprovada, roda a nova; sem OK, segue a boa', () => {
+    const s = state({ installed: [v2, v3], good: v2.id });
+    expect(chooseRelease(s, FACTORY, SHELL).release.id).toBe(v2.id);
+    const c = chooseRelease({ ...s, approved: v3.id }, FACTORY, SHELL);
+    expect(c.source).toBe('trial');
+    expect(c.release.id).toBe(v3.id);
+  });
+
+  it('aprovada que vira ruim perde a aprovação', () => {
+    const s = markBad(state({ installed: [v2], approved: v2.id }), v2.id);
+    expect(s.approved).toBeNull();
+  });
+
+  it('versão mais nova baixada por cima de uma aprovada: a aprovada sai e a nova pergunta', () => {
+    const r = registerInstall(state({ installed: [v2], approved: v2.id }), v3);
+    expect(r.dropped).toEqual([v2.id]);
+    expect(r.state.approved).toBeNull();
+    expect(pendingRelease(r.state, FACTORY, FACTORY, SHELL)?.id).toBe(v3.id);
+  });
+
+  it('estado da casca 1 (sem approved) lê como nada aprovado; o que estava em teste segue', () => {
+    const v1 = {
+      format: 1,
+      installed: [v2],
+      good: null,
+      bad: [],
+      trial: { id: v2.id, attempts: 1 },
+    };
+    const parsed = parseState(v1);
+    expect(parsed.approved).toBeNull();
+    expect(chooseRelease(parsed, FACTORY, SHELL).release.id).toBe(v2.id);
+    expect(parseState({ ...v1, trial: null }).approved).toBeNull();
+    expect(chooseRelease(parseState({ ...v1, trial: null }), FACTORY, SHELL).source).toBe(
+      'factory',
+    );
+    expect(parseState({ ...v1, approved: v2.id }).approved).toBe(v2.id);
   });
 });

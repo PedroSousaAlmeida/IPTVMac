@@ -229,7 +229,7 @@ describe('failover automático', () => {
   };
 
   /** `up`: usuários cujas listas respondem. Catálogo da A sempre com 500. */
-  function failoverSetup(up: Set<string>, auto = true) {
+  function failoverSetup(up: Set<string>, auto = true, online = true, file: AccountsFile = three) {
     let now = 100_000;
     const probes: string[] = [];
     const scheduled: (() => void)[] = [];
@@ -242,7 +242,7 @@ describe('failover automático', () => {
       return Promise.resolve(new Response(JSON.stringify(body)));
     };
     const data = createAppData(createMemoryStore(), {
-      load: () => three,
+      load: () => file,
       save: (f) => saved.push(f),
       env: () => null,
       now: () => now,
@@ -257,6 +257,7 @@ describe('failover automático', () => {
         scheduled.push(fn);
         return () => undefined;
       },
+      isOnline: () => online,
     });
     return {
       data,
@@ -375,5 +376,96 @@ describe('failover automático', () => {
     data.session.renameAccount(idB, 'Reserva');
     expect(data.session.getSnapshot().accountKey).toBe(idB);
     expect(data.session.getSnapshot().activeList?.name).toBe('Reserva');
+  });
+
+  it('nenhuma respondeu com internet: "Nenhuma lista respondeu", fica na atual com o cache', async () => {
+    const { data } = failoverSetup(new Set());
+    await data.session.checkNow();
+    const s = data.session.getSnapshot();
+    expect(s.outage).toBe('noneResponded');
+    expect(s.accountKey).toBe(idA);
+    expect(s.failover).toBeNull();
+  });
+
+  it('sem internet: "Sem internet" em vez de "Nenhuma lista respondeu"', async () => {
+    const { data } = failoverSetup(new Set(), true, false);
+    await data.session.checkNow();
+    expect(data.session.getSnapshot().outage).toBe('offline');
+  });
+
+  it('uma lista só e ela não responde: também avisa', async () => {
+    const single: AccountsFile = {
+      activeId: idA,
+      accounts: [{ ...A, id: idA, name: 'A', addedAt: 1, lastUsedAt: 1 }],
+    };
+    const { data, probes } = failoverSetup(new Set(), true, true, single);
+    await data.session.checkNow();
+    expect(probes).toEqual(['ana']);
+    expect(data.session.getSnapshot().outage).toBe('noneResponded');
+  });
+
+  it('"Tentar de novo": testa a preferida primeiro; ela voltou → some o aviso, sem failover', async () => {
+    const up = new Set<string>();
+    const { data, probes } = failoverSetup(up);
+    await data.session.checkNow();
+    up.add('ana');
+    up.add('bia');
+    probes.length = 0;
+    const retry = data.session.retryAllLists();
+    expect(data.session.getSnapshot().retrying).toBe(true);
+    await retry;
+    const s = data.session.getSnapshot();
+    expect(probes[0]).toBe('ana');
+    expect(s).toMatchObject({ outage: null, retrying: false, accountKey: idA, failover: null });
+  });
+
+  it('"Tentar de novo": só outra respondeu → passa a usá-la com o aviso de failover', async () => {
+    const up = new Set<string>();
+    const { data } = failoverSetup(up);
+    await data.session.checkNow();
+    up.add('cid');
+    await data.session.retryAllLists();
+    const s = data.session.getSnapshot();
+    expect(s.outage).toBeNull();
+    expect(s.accountKey).toBe(idC);
+    expect(s.preferredId).toBe(idA);
+    expect(s.failover).toMatchObject({ unavailableId: idA, usingId: idC, preferredId: idA });
+  });
+
+  it('"Tentar de novo" e nenhuma de novo: o aviso continua', async () => {
+    const { data } = failoverSetup(new Set());
+    await data.session.checkNow();
+    await data.session.retryAllLists();
+    expect(data.session.getSnapshot()).toMatchObject({ outage: 'noneResponded', retrying: false });
+  });
+
+  it('fechar o aviso ou escolher outra lista tira o "Nenhuma lista respondeu"', async () => {
+    const { data } = failoverSetup(new Set());
+    await data.session.checkNow();
+    data.session.dismissOutage();
+    expect(data.session.getSnapshot().outage).toBeNull();
+    data.session.reportFailure();
+    await data.session.checkNow();
+    expect(data.session.getSnapshot().outage).toBe('noneResponded');
+    data.session.switchAccount(idB);
+    expect(data.session.getSnapshot().outage).toBeNull();
+  });
+
+  it('a lista em uso voltou a responder numa consulta: o aviso some sozinho', async () => {
+    const up = new Set<string>();
+    const { data, advance } = failoverSetup(up);
+    await data.session.checkNow();
+    up.add('ana');
+    advance(20_000);
+    data.session.reportFailure();
+    await settle();
+    expect(data.session.getSnapshot().outage).toBeNull();
+  });
+
+  it('outras listas para "Tentar em outra lista": sem a em uso nem as já tentadas', () => {
+    const { data } = failoverSetup(new Set());
+    expect(data.session.otherLists().map((l) => l.name)).toEqual(['B', 'C']);
+    expect(data.session.otherLists([idB])).toEqual([{ id: idC, name: 'C', creds: C }]);
+    expect(data.otherListCount([idB, idC])).toBe(0);
   });
 });

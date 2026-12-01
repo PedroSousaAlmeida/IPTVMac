@@ -6,7 +6,7 @@ navegado pelo controle remoto. Mesmas regras de API, decoder tolerante e seguran
 
 Stack: React 18 + Vite 8 + TypeScript strict (sem `any`), Node 22, ESLint + Prettier, Vitest.
 O build gera um bundle único para o Chromium 69 do Tizen 5.5 (`build.target: chrome69`, `base: './'`).
-O `.wgt` é uma **casca** que se atualiza sozinha pelo GitHub Pages (ver "Atualização automática").
+O `.wgt` é uma **casca** que baixa versões novas pelo GitHub Pages e pergunta antes de rodar (ver "Atualização automática").
 
 ## Estrutura
 
@@ -147,10 +147,31 @@ O `.wgt` é uma **casca** estável: `index.html` + `loader.js` (~16 KB) + uma c�
      uma abertura lenta não condena uma versão que já funcionou.
 4. 5 s depois do "pronto" procura versão nova: manifest com prazo de 8 s e sem cache; assinatura
    conferida antes de ler qualquer campo; arquivos baixados (prazo de 60 s cada), com tamanho e
-   SHA-256 conferidos, gravados no IndexedDB. A nova roda **na próxima abertura**.
+   SHA-256 conferidos, gravados no IndexedDB. A nova fica **pendente**: o app mostra "Nova versão
+   disponível · versão X (build N)" com **Atualizar agora** / **Depois** (nunca por cima do vídeo;
+   espera o player fechar). Atualizar recarrega já na nova (em teste, com o rollback do passo 3);
+   Depois não pergunta de novo nesta abertura. Aba Conta: "Versão do app" e "Procurar atualização".
    A TV costuma suspender o app em vez de fechá-lo; por isso, ao voltar ao app depois de 30 min
-   fora com versão nova baixada, a casca recarrega nela, e depois de 6 h fora procura de novo.
+   fora com versão nova baixada, o app pergunta de novo, e depois de 6 h fora procura de novo.
 5. Sem internet nada muda: abre a última boa (ou a de fábrica). A rede nunca segura a abertura.
+
+### Atualização com aviso: casca 2 e TVs com casca 1
+
+- **Casca 2** (`SHELL_VERSION = 2`): a própria casca segura a versão baixada até o OK (estado
+  `approved` no IndexedDB `iptv-shell`) e expõe a ponte `pendingUpdate` / `applyUpdate` /
+  `postponeUpdate` / `checkUpdate` / `onUpdateAvailable` (`shell/contract.ts`).
+- **TVs com casca 1 perguntam pelo app; sem reinstalar.** A casca 1 (`.wgt` instalado antes) não
+  sabe perguntar, mas o app que ela roda vem do Pages: ele detecta a casca 1 e **segura** a
+  versão baixada no banco da casca (põe o id em `bad` e anota em `app:held`; ver
+  `src/legacy-shell-hold.ts`). A casca 1 então não roda nem baixa de novo essa versão, os arquivos
+  ficam, a última boa não é tocada. "Atualizar agora" devolve a versão e recarrega; erro nesse
+  código solta tudo e a casca 1 volta a atualizar sozinha.
+  - A **primeira** versão com esse código ainda chega às TVs de casca 1 sozinha (do jeito antigo);
+    daí em diante elas perguntam.
+  - Não há como forçar a busca na casca 1: "Procurar atualização" só reconsidera o que já foi
+    baixado (a casca 1 procura sozinha a cada abertura).
+- **Reinstalar o `.wgt` é opcional**: passa a TV para a casca 2 (pergunta direto pela casca e
+  "Procurar atualização" busca na hora). Instalação nova já sai com a casca 2.
 
 Ficam guardadas só a última boa e a mais nova (as outras são apagadas). `.wgt` novo com versão
 de fábrica mais nova que a baixada ganha dela.
@@ -226,7 +247,7 @@ Com `UPDATE_PUBLIC_KEY = null` a casca roda só a versão de fábrica (atualiza�
 ### Publicar, desfazer, trocar a chave
 
 - **Publicar:** push na `main` que mexa em `tv/` (ou tag `tv-v<versão do package.json>`). Cada
-  execução gera um build maior; as TVs baixam na próxima abertura.
+  execução gera um build maior; as TVs baixam na próxima abertura e perguntam antes de rodar.
 - **Desfazer:** a TV nunca volta de versão por ordem do servidor. Reverta o commit e deixe o
   workflow publicar (o build novo, com número maior, leva o código antigo). Versão que quebrar na
   abertura a própria TV descarta sozinha.

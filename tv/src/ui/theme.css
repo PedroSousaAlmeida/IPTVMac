@@ -978,6 +978,18 @@ html.tv-playing .tv-stage {
   letter-spacing: 0.08em;
 }
 
+/* "Tentar em outra lista": tocando de outra lista. */
+.tv-alt-badge {
+  padding: 6px 16px;
+  border-radius: 8px;
+  background: var(--velvet-high);
+  border-left: 6px solid var(--tungsten);
+  color: var(--screen);
+  font-size: 24px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .tv-player-digits {
   position: absolute;
   top: 56px;

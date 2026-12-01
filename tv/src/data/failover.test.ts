@@ -6,6 +6,9 @@ import {
   failoverCandidates,
   firstAvailable,
   noticeText,
+  outageKind,
+  outageText,
+  preferredFirst,
   shouldFailOver,
   type FailoverNotice,
 } from './failover';
@@ -159,5 +162,20 @@ describe('noticeText', () => {
     expect(noticeText({ ...base, preferredIsBack: true }, (id) => names[id]).message).toBe(
       'A lista Casa voltou. Usando Reserva.',
     );
+  });
+});
+
+describe('nenhuma lista respondeu', () => {
+  it('com internet: "Nenhuma das suas listas respondeu"; sem: "Sem internet"', () => {
+    expect(outageKind(true)).toBe('noneResponded');
+    expect(outageKind(false)).toBe('offline');
+    expect(outageText('noneResponded').title).toBe('Nenhuma das suas listas respondeu');
+    expect(outageText('offline').title).toBe('Sem internet');
+  });
+
+  it('"Tentar de novo" testa a preferida primeiro e depois as outras na ordem', () => {
+    const lists = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+    expect(preferredFirst(lists, 'b').map((l) => l.id)).toEqual(['b', 'a', 'c']);
+    expect(preferredFirst(lists, null).map((l) => l.id)).toEqual(['a', 'b', 'c']);
   });
 });

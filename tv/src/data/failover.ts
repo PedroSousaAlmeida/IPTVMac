@@ -156,3 +156,35 @@ export function noticeText(
     action: `Voltar para ${preferred}`,
   };
 }
+
+/**
+ * Nenhuma lista respondeu: com internet, as listas caíram ("Nenhuma das suas listas respondeu",
+ * com "Tentar de novo" e "Minhas listas"); sem internet, só "Sem internet" (o app segue com o cache).
+ */
+export type OutageKind = 'noneResponded' | 'offline';
+
+export function outageKind(online: boolean): OutageKind {
+  return online ? 'noneResponded' : 'offline';
+}
+
+/** Textos da tela/aviso (TV e Windows usam os mesmos). */
+export function outageText(kind: OutageKind): { title: string; text: string } {
+  return kind === 'offline'
+    ? {
+        title: 'Sem internet',
+        text: 'Verifique o Wi-Fi ou o cabo de rede. Enquanto isso, o app mostra o catálogo salvo.',
+      }
+    : {
+        title: 'Nenhuma das suas listas respondeu',
+        text: 'Os servidores podem estar fora do ar. Tente de novo em instantes ou confira suas listas.',
+      };
+}
+
+/** "Tentar de novo": todas as listas, a preferida primeiro e depois as outras na ordem. */
+export function preferredFirst<T extends { id: string }>(
+  lists: readonly T[],
+  preferredId: string | null,
+): T[] {
+  const preferred = lists.filter((l) => l.id === preferredId);
+  return [...preferred, ...lists.filter((l) => l.id !== preferredId)];
+}

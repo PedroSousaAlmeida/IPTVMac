@@ -3,7 +3,7 @@ import type { AccountInfo, Credentials, MediaKind, Movie, Series } from '../api/
 import { appData } from './app-data';
 import type { CatalogItemOf, CatalogState } from './catalog-store';
 import { indexById } from './index-by-id';
-import type { FailoverNotice } from './failover';
+import type { FailoverNotice, OutageKind } from './failover';
 import type { AccountSummary } from './session-store';
 import {
   progressKey,
@@ -40,6 +40,12 @@ export interface UseSession {
   returnToPreferred: () => void;
   dismissFailover: () => void;
   setAutoFailover: (on: boolean) => void;
+  /** "Nenhuma das suas listas respondeu" / "Sem internet" (null: tudo certo). */
+  outage: OutageKind | null;
+  /** "Tentar de novo" em andamento. */
+  retrying: boolean;
+  retryAllLists: () => Promise<void>;
+  dismissOutage: () => void;
 }
 
 export function useSession(): UseSession {
@@ -63,6 +69,10 @@ export function useSession(): UseSession {
       returnToPreferred: session.returnToPreferred,
       dismissFailover: session.dismissFailover,
       setAutoFailover: session.setAutoFailover,
+      outage: state.outage,
+      retrying: state.retrying,
+      retryAllLists: session.retryAllLists,
+      dismissOutage: session.dismissOutage,
     }),
     [state, session, removeAccount],
   );

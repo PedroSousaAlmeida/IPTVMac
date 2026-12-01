@@ -31,9 +31,50 @@ declare global {
     onMessage(listener: (message: MpvMessage) => void): () => void;
   }
 
+  type DesktopUpdateStatus =
+    | 'disabled'
+    | 'idle'
+    | 'checking'
+    | 'none'
+    | 'available'
+    | 'downloading'
+    | 'downloaded'
+    | 'installing'
+    | 'error';
+
+  /** Estado da atualização do app de Windows (`windows/updater.mjs`). */
+  interface DesktopUpdateState {
+    status: DesktopUpdateStatus;
+    /** Versão instalada. */
+    current: string;
+    /** Versão nova (available/downloading/...). */
+    version?: string;
+    /** Progresso do download, 0–100. */
+    percent?: number;
+    error?: 'offline' | 'check' | 'download' | 'install';
+    /** A busca foi pedida em Configurações (mostra o resultado). */
+    manual?: boolean;
+  }
+
+  /** Só três pedidos, sem argumentos: a origem do download é fixa no app instalado. */
+  interface IptvDesktopUpdates {
+    /** Procura agora (resultado também chega por `onState`). Null se o pedido falhar. */
+    check(): Promise<DesktopUpdateState | null>;
+    /** Baixa a versão disponível e abre o assistente do instalador (fecha o app). */
+    download(): Promise<DesktopUpdateState | null>;
+    /** Abre o instalador já baixado. */
+    install(): Promise<DesktopUpdateState | null>;
+    /** Assina o estado; recebe na hora o último conhecido. Devolve como parar. */
+    onState(listener: (state: DesktopUpdateState) => void): () => void;
+  }
+
   interface IptvDesktop {
     readonly platform: string;
+    /** Versão do app instalado (vazio se o processo principal não passou). Antes da 0.2.0: ausente. */
+    readonly version?: string;
     readonly mpv: IptvDesktopMpv;
+    /** Ausente em versões antigas do preload. */
+    readonly updates?: IptvDesktopUpdates;
   }
 
   interface Window {

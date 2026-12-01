@@ -7,9 +7,12 @@ import { LoginScreen } from './screens/login-screen';
 import { MovieDetailScreen } from './screens/movie-detail-screen';
 import { PlayerScreen, type PlayerSource } from './screens/player-screen';
 import { SeriesDetailScreen } from './screens/series-detail-screen';
+import { useShellUpdate } from './shell-update';
 import { ConfirmDialog } from './ui/confirm-dialog';
+import { OutageDialog } from './ui/outage-dialog';
 import { registerTizenKeys } from './ui/remote-keys';
 import { TvStage } from './ui/tv-stage';
+import { UpdateDialog } from './ui/update-dialog';
 import './ui/theme.css';
 
 type Detail = { kind: 'movie'; movie: Movie } | { kind: 'series'; series: Series };
@@ -32,6 +35,7 @@ function exitApp(): void {
  */
 export function App() {
   const session = useSession();
+  const update = useShellUpdate();
   const [detail, setDetail] = useState<Detail | null>(null);
   const [player, setPlayer] = useState<PlayerSource | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -94,8 +98,15 @@ export function App() {
     );
   }
 
-  const homeActive = detail === null && player === null && dialog === null && !lists;
-  const detailActive = player === null && dialog === null && !lists;
+  // "Nenhuma lista respondeu" / "Sem internet": por cima do início, nunca por cima do vídeo.
+  const outageShown = session.outage !== null && player === null && dialog === null && !lists;
+  // Versão nova esperando o OK: pergunta fora do vídeo (espera o player fechar), fora de Minhas
+  // listas e depois do aviso de queda.
+  const updateShown =
+    update.offer !== null && player === null && dialog === null && !lists && !outageShown;
+  const homeActive =
+    detail === null && player === null && dialog === null && !lists && !outageShown && !updateShown;
+  const detailActive = player === null && dialog === null && !lists && !outageShown && !updateShown;
   // Início coberto (detalhes, player ou Minhas listas): escondido, não desmontado (guarda o foco).
   // Escondido não pinta nem compõe as camadas dele na GPU e não pede detalhes/fundo do destaque.
   const homeVisible = detail === null && player === null && !lists;
@@ -174,6 +185,21 @@ export function App() {
         />
       )}
 
+      {outageShown && session.outage && (
+        <OutageDialog
+          kind={session.outage}
+          retrying={session.retrying}
+          onAction={(action) => {
+            if (action === 'retry') {
+              void session.retryAllLists();
+              return;
+            }
+            session.dismissOutage();
+            if (action === 'lists') setLists(true);
+          }}
+        />
+      )}
+
       {dialog === 'exit' && (
         <ConfirmDialog
           title="Sair do app?"
@@ -182,6 +208,15 @@ export function App() {
           onCancel={() => {
             setDialog(null);
           }}
+        />
+      )}
+
+      {updateShown && (
+        <UpdateDialog
+          offer={update.offer}
+          applying={update.applying}
+          onApply={update.apply}
+          onPostpone={update.postpone}
         />
       )}
     </TvStage>

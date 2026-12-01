@@ -8,6 +8,9 @@ const ERROR_MESSAGES: Record<PlayerErrorCode, string> = {
   unknown: 'Não foi possível reproduzir este vídeo.',
 };
 
+/** "Tentar em outra lista" sem resultado. */
+export const NOT_FOUND_ELSEWHERE = 'Não encontramos este título nas outras listas.';
+
 export function playerErrorMessage(code: PlayerErrorCode): string {
   return ERROR_MESSAGES[code];
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { displayHost } from '../api';
 import { useCatalog, useSession } from '../data';
+import { checkMessage, useShellUpdate } from '../shell-update';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
 import { TvButton } from '../ui/tv-button';
@@ -12,7 +13,7 @@ interface AccountPanelProps {
   onOpenLists: () => void;
 }
 
-type Action = 'refresh' | 'lists';
+type Action = 'refresh' | 'lists' | 'update';
 
 /**
  * Aba Conta: lista em uso, servidor, validade, conexões, atualizar catálogos e trocar de lista
@@ -23,11 +24,18 @@ export function AccountPanel({ active, onFocusTabs, onOpenLists }: AccountPanelP
   const movies = useCatalog('movie');
   const series = useCatalog('series');
   const live = useCatalog('live');
+  const update = useShellUpdate();
   const [focus, setFocus] = useState(0);
   const actions: { id: Action; label: string }[] = [
     { id: 'refresh', label: 'Atualizar catálogos' },
     { id: 'lists', label: session.accounts.length > 1 ? 'Trocar de lista' : 'Minhas listas' },
   ];
+  if (update.supported) {
+    actions.push({
+      id: 'update',
+      label: update.checking ? 'Procurando…' : 'Procurar atualização',
+    });
+  }
   const refreshing = movies.refreshing || series.refreshing || live.refreshing;
   const { refreshAccount } = session;
   const [accountRun, setAccountRun] = useState(0);
@@ -49,6 +57,8 @@ export function AccountPanel({ active, onFocusTabs, onOpenLists }: AccountPanelP
       void series.refresh();
       void live.refresh();
       setAccountRun((n) => n + 1);
+    } else if (id === 'update') {
+      void update.check();
     } else {
       onOpenLists();
     }
@@ -100,7 +110,9 @@ export function AccountPanel({ active, onFocusTabs, onOpenLists }: AccountPanelP
     ['Filmes', String(movies.items.length)],
     ['Séries', String(series.items.length)],
     ['Canais', String(live.items.length)],
+    ['Versão do app', update.current],
   ];
+  const updateNote = checkMessage(update.lastCheck);
 
   return (
     <div className="tv-col" style={{ height: 948, padding: '24px 72px 0' }}>
@@ -135,6 +147,11 @@ export function AccountPanel({ active, onFocusTabs, onOpenLists }: AccountPanelP
           />
         ))}
       </div>
+      {updateNote && (
+        <p role="status" style={{ fontSize: 26, marginTop: 24, maxWidth: 1200 }}>
+          {updateNote}
+        </p>
+      )}
       <p className="tv-dim" style={{ fontSize: 24, marginTop: 32, maxWidth: 1200 }}>
         Histórico, favoritos e “continuar assistindo” ficam guardados nesta TV, separados por lista.
         {session.accounts.length > 1 && ` ${session.accounts.length} listas guardadas.`}

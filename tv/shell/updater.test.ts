@@ -34,6 +34,8 @@ describe('checkForUpdate', () => {
     expect(await checkForUpdate(env, config)).toBe('installed');
     const state = await loadState(env.store);
     expect(state.installed.map((r) => r.id)).toEqual([releaseId('0.2.0', 3)]);
+    // Baixada fica pendente: só roda com o OK do usuário.
+    expect(state.approved).toBeNull();
     const files = await readVerifiedFiles(env.store, env.crypto, state.installed[0] ?? FACTORY);
     expect(files).toEqual(remote.contents);
     // Manifest com query anti-cache; arquivos na pasta da versão.

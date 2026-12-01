@@ -18,9 +18,13 @@ import {
   PROBE_TIMEOUT_MS,
   failoverCandidates,
   firstAvailable,
+  outageKind,
+  preferredFirst,
   shouldFailOver,
   type FailoverNotice,
+  type OutageKind,
 } from './failover';
+import type { AlternativeList } from './alternative-finder';
 import { Observable } from './observable';
 
 /** Interruptor "Trocar de lista automaticamente" (padrão ligado). */
@@ -52,7 +56,13 @@ export interface SessionState {
   failover: FailoverNotice | null;
   /** "Trocar de lista automaticamente". */
   autoFailover: boolean;
+  /** Nenhuma lista respondeu (ou sem internet): o app segue com o cache. null = tudo certo. */
+  outage: OutageKind | null;
+  /** "Tentar de novo" testando todas as listas. */
+  retrying: boolean;
 }
+
+type Extra = Pick<SessionState, 'account' | 'failover' | 'autoFailover' | 'outage' | 'retrying'>;
 
 export interface SessionDeps {
   /** Lê as listas (padrão: localStorage, migrando a conta única antiga). */
@@ -73,6 +83,12 @@ export interface SessionDeps {
   probe?: (creds: Credentials, signal: AbortSignal) => Promise<boolean>;
   /** Agenda o reteste da preferida (padrão: setTimeout). Devolve o cancelamento. */
   schedule?: (fn: () => void, ms: number) => () => void;
+  /** Há rede? (padrão: `navigator.onLine`). Separa "Sem internet" de "Nenhuma lista respondeu". */
+  isOnline?: () => boolean;
+}
+
+function onlineDefault(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine;
 }
 
 function localStore(): Storage | undefined {
@@ -135,7 +151,14 @@ export class SessionStore extends Observable<SessionState> {
       if (first) file = { ...file, activeId: first.id };
     }
     const autoFailover = (deps.loadAutoFailover ?? loadAutoDefault)();
-    super(SessionStore.stateFor(file, null, { account: null, failover: null, autoFailover }, null));
+    super(
+      SessionStore.stateFor(
+        file,
+        null,
+        { account: null, failover: null, autoFailover, outage: null, retrying: false },
+        null,
+      ),
+    );
     this.deps = deps;
     this.now = now;
     this.file = file;
@@ -145,7 +168,7 @@ export class SessionStore extends Observable<SessionState> {
   private static stateFor(
     file: AccountsFile,
     usingId: string | null,
-    extra: Pick<SessionState, 'account' | 'failover' | 'autoFailover'>,
+    extra: Extra,
     previous: SessionState | null,
   ): SessionState {
     const activeId = usingId ?? file.activeId;
@@ -173,6 +196,8 @@ export class SessionStore extends Observable<SessionState> {
       preferredId: file.activeId,
       failover: extra.failover,
       autoFailover: extra.autoFailover,
+      outage: extra.outage,
+      retrying: extra.retrying,
     };
   }
 
@@ -186,19 +211,21 @@ export class SessionStore extends Observable<SessionState> {
     this.persist();
     if (endFailover || !file.accounts.some((a) => a.id === this.usingId)) {
       this.endFailover();
-      this.publish({ account, failover: null });
+      this.publish({ account, failover: null, outage: null, retrying: false });
     } else {
       this.publish({ account });
     }
   }
 
   /** Publica o estado (lista em uso, aviso, interruptor) sobre o de agora. */
-  private publish(changes: Partial<Pick<SessionState, 'account' | 'failover' | 'autoFailover'>>) {
+  private publish(changes: Partial<Extra>) {
     const prev = this.getSnapshot();
-    const extra = {
+    const extra: Extra = {
       account: 'account' in changes ? (changes.account ?? null) : prev.account,
       failover: 'failover' in changes ? (changes.failover ?? null) : prev.failover,
       autoFailover: changes.autoFailover ?? prev.autoFailover,
+      outage: 'outage' in changes ? (changes.outage ?? null) : prev.outage,
+      retrying: changes.retrying ?? prev.retrying,
     };
     this.setState(SessionStore.stateFor(this.file, this.usingId, extra, prev));
   }
@@ -222,6 +249,21 @@ export class SessionStore extends Observable<SessionState> {
       this.clientCache = { creds, client: new XtreamClient(creds, this.deps.clientOptions) };
     }
     return this.clientCache.client;
+  }
+
+  /**
+   * Outras listas guardadas (não a em uso nem as de `exclude`), na ordem das listas, com a senha:
+   * só para "Tentar em outra lista" montar a URL no player (memória; nunca gravar nem logar).
+   */
+  otherLists(exclude: readonly string[] = []): AlternativeList[] {
+    const using = this.getSnapshot().accountKey;
+    return this.file.accounts
+      .filter((a) => a.id !== using && !exclude.includes(a.id))
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        creds: { server: a.server, username: a.username, password: a.password },
+      }));
   }
 
   /**
@@ -321,20 +363,30 @@ export class SessionStore extends Observable<SessionState> {
 
   private async check(): Promise<void> {
     const from = this.getSnapshot().accountKey;
-    if (!from || this.file.accounts.length < 2) return;
+    if (!from) return;
     const controller = new AbortController();
     const cancelled = () => controller.signal.aborted;
     this.checking = controller;
     try {
       const ok = await this.probe(from, controller.signal).catch(() => null);
-      // Respondeu, ou cancelada (o usuário trocou de lista, desligou o interruptor).
-      if (ok !== false || cancelled()) return;
+      // Cancelada (o usuário trocou de lista, desligou o interruptor).
+      if (ok === null || cancelled()) return;
+      if (ok) {
+        // A lista em uso respondeu: some o "Nenhuma lista respondeu" de antes.
+        if (this.getSnapshot().outage) this.publish({ outage: null });
+        return;
+      }
       const candidates = failoverCandidates(this.file.accounts, from).map((a) => a.id);
       const to = await firstAvailable(candidates, (id, signal) => this.probe(id, signal), {
         signal: controller.signal,
       });
-      // Sem internet nenhuma responde: fica na atual, com o cache.
-      if (!to || cancelled() || this.getSnapshot().accountKey !== from) return;
+      if (cancelled() || this.getSnapshot().accountKey !== from) return;
+      // Nenhuma respondeu (ou sem internet): fica na atual, com o cache, e avisa.
+      if (!to) {
+        this.publish({ outage: this.outageNow() });
+        return;
+      }
+      if (this.getSnapshot().outage) this.publish({ outage: null });
       if (this.playing) {
         this.pendingSwitch = { from, to };
         return;
@@ -345,15 +397,21 @@ export class SessionStore extends Observable<SessionState> {
     }
   }
 
+  private outageNow(): OutageKind {
+    return outageKind((this.deps.isOnline ?? onlineDefault)());
+  }
+
   /** Passa a usar `to` (só em memória: a preferida gravada não muda). */
   private failOver(from: string, to: string): void {
     const preferredId = this.file.activeId;
     if (!preferredId) return;
+    // Continua na mesma lista (ex.: "Tentar de novo" achou a em uso): mantém a conta mostrada.
+    const account = this.getSnapshot().accountKey === to ? this.getSnapshot().account : null;
     this.usingId = to === preferredId ? null : to;
     if (!this.usingId) {
       this.cancelRecheck?.();
       this.cancelRecheck = null;
-      this.publish({ account: null, failover: null });
+      this.publish({ account, failover: null });
       return;
     }
     const notice: FailoverNotice = {
@@ -363,7 +421,7 @@ export class SessionStore extends Observable<SessionState> {
       preferredIsBack: false,
       hidden: false,
     };
-    this.publish({ account: null, failover: notice });
+    this.publish({ account, failover: notice });
     this.scheduleRecheck();
   }
 
@@ -402,6 +460,49 @@ export class SessionStore extends Observable<SessionState> {
     }
     this.scheduleRecheck();
   }
+
+  /**
+   * "Tentar de novo" na tela "Nenhuma lista respondeu": testa todas, a preferida primeiro, e usa a
+   * primeira que responder (a preferida sai do failover; outra vira failover com aviso). Nenhuma:
+   * a tela continua (ou vira "Sem internet").
+   */
+  readonly retryAllLists = async (): Promise<void> => {
+    const from = this.getSnapshot().accountKey;
+    const preferredId = this.file.activeId;
+    if (!from || !preferredId || this.getSnapshot().retrying) return;
+    this.checking?.abort();
+    const controller = new AbortController();
+    this.checking = controller;
+    this.publish({ retrying: true });
+    try {
+      const ids = preferredFirst(this.file.accounts, preferredId).map((a) => a.id);
+      const to = await firstAvailable(ids, (id, signal) => this.probe(id, signal), {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || this.getSnapshot().accountKey !== from) return;
+      if (!to) {
+        this.publish({ outage: this.outageNow() });
+        return;
+      }
+      this.pendingSwitch = null;
+      this.publish({ outage: null });
+      if (to === preferredId) {
+        // A preferida voltou: sai do failover (se havia) e abre com o cache dela.
+        if (this.usingId) this.returnToPreferred();
+        return;
+      }
+      // Mesmo destino de um failover que já vale: nada muda (o aviso já está lá).
+      if (to !== this.usingId) this.failOver(preferredId, to);
+    } finally {
+      if (this.checking === controller) this.checking = null;
+      if (this.getSnapshot().retrying) this.publish({ retrying: false });
+    }
+  };
+
+  /** Fecha a tela/aviso e fica na lista atual, com o catálogo salvo. */
+  readonly dismissOutage = (): void => {
+    if (this.getSnapshot().outage) this.publish({ outage: null });
+  };
 
   /** "Voltar para X": sai do failover e abre a preferida (com o cache dela). */
   readonly returnToPreferred = (): void => {

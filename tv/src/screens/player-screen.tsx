@@ -9,13 +9,19 @@ import {
   type Series,
 } from '../api';
 import {
+  alternativeStreamUrl,
+  episodeLookup,
+  findAlternative,
   flushUserData,
   getProgress,
+  movieLookup,
+  otherListCount,
   resumePosition,
   saveProgress,
   setLastChannel,
   toggleFavorite,
   useFavorites,
+  type AlternativeHit,
 } from '../data';
 import {
   createPlayer,
@@ -30,7 +36,13 @@ import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
 import { TvButton } from '../ui/tv-button';
 import { findChannelByNumber } from './browse-sections';
-import { playerErrorMessage, seekTarget, shouldSaveProgress, wrapIndex } from './player-logic';
+import {
+  NOT_FOUND_ELSEWHERE,
+  playerErrorMessage,
+  seekTarget,
+  shouldSaveProgress,
+  wrapIndex,
+} from './player-logic';
 import { episodeCode } from './series-logic';
 import { useClock, useNowNext } from './use-epg';
 
@@ -55,7 +67,14 @@ interface PlayerScreenProps {
   onClose: () => void;
 }
 
-type PanelAction = 'retry' | 'next' | 'back';
+type PanelAction = 'retry' | 'other' | 'cancelSearch' | 'next' | 'back';
+
+/** "Tentar em outra lista": tocando da outra lista (sem gravar histórico: os ids são de lá). */
+interface Alternative {
+  hit: AlternativeHit;
+  /** De onde retomar (a posição do item original). */
+  startAt: number;
+}
 
 const CHROME_HIDE_MS = 5000;
 const SEEK_APPLY_MS = 450;
@@ -91,6 +110,11 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
   const [digits, setDigits] = useState('');
   const [toast, setToast] = useState('');
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [alternative, setAlternative] = useState<Alternative | null>(null);
+  /** Listas já tentadas neste item (as do "Tentar em outra lista"). */
+  const [tried, setTried] = useState<readonly string[]>([]);
+  const [search, setSearch] = useState<'idle' | 'searching' | 'notFound'>('idle');
+  const searchAbort = useRef<AbortController | null>(null);
 
   // Valores lidos pelos handlers do player (fora do ciclo do React).
   const live$ = useRef({ triedM3u8: false, lastSaved: 0, time: 0, duration: 0, firstOpen: true });
@@ -114,7 +138,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     posterUrl?: string;
   } | null>(null);
   useEffect(() => {
-    if (source.kind === 'movie') {
+    if (alternative) {
+      // Da outra lista: os ids são de lá e gravariam progresso errado no histórico desta.
+      itemRef.current = null;
+    } else if (source.kind === 'movie') {
       itemRef.current = {
         kind: 'movie',
         id: source.movie.id,
@@ -132,7 +159,7 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     } else {
       itemRef.current = null;
     }
-  }, [source, episode]);
+  }, [source, episode, alternative]);
 
   // Fim de filme ou do último episódio: volta sozinho. Episódio com próximo: contagem.
   // Lido no evento 'ended'.
@@ -248,6 +275,11 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
       startAt = state.firstOpen
         ? source.startAt
         : resumePosition(getProgress('movie', source.movie.id));
+      // "Tentar em outra lista": o mesmo filme, pela URL da outra lista.
+      if (alternative) {
+        url = alternativeStreamUrl(alternative.hit);
+        startAt = alternative.startAt;
+      }
     } else if (source.kind === 'episode' && episode) {
       title = [source.series.name, episodeCode(episode), episode.title]
         .filter((part) => part.trim() !== '')
@@ -256,6 +288,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
       url = streamUrl(creds, 'series', episode.id, episode.ext);
       const wanted = state.firstOpen ? source.startAt : -1;
       startAt = wanted >= 0 ? wanted : resumePosition(getProgress('episode', episode.id));
+      if (alternative) {
+        url = alternativeStreamUrl(alternative.hit);
+        startAt = alternative.startAt;
+      }
     } else if (source.kind === 'live' && channel) {
       const urls = liveStreamUrls(creds, channel.id);
       url = urls.ts;
@@ -320,6 +356,7 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
       window.clearTimeout(zapTimer.current);
       window.clearTimeout(digitTimer.current);
       window.clearTimeout(toastTimer.current);
+      searchAbort.current?.abort();
     },
     [],
   );
@@ -345,12 +382,58 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
 
   function goToIndex(next: number) {
     resetForLoad();
+    // Outro item: volta para a lista em uso.
+    cancelSearch();
+    setAlternative(null);
+    setTried([]);
     setIndex(next);
   }
 
   function retry() {
     resetForLoad();
     setLoadId((id) => id + 1);
+  }
+
+  function cancelSearch() {
+    searchAbort.current?.abort();
+    searchAbort.current = null;
+    setSearch('idle');
+  }
+
+  /** Procura o mesmo título nas outras listas e toca de lá, sem trocar a lista em uso. */
+  function tryOtherList() {
+    if (search === 'searching') return;
+    let lookup = null;
+    let original = 0;
+    if (source.kind === 'movie') {
+      lookup = movieLookup(source.movie);
+      original = resumePosition(getProgress('movie', source.movie.id));
+    } else if (source.kind === 'episode' && episode) {
+      lookup = episodeLookup(source.series, episode);
+      original = resumePosition(getProgress('episode', episode.id));
+    }
+    if (!lookup) return;
+    // Retoma de onde estava (ou de onde o item original ia começar).
+    const startAt = Math.max(live$.current.time, alternative?.startAt ?? 0, original);
+    const controller = new AbortController();
+    searchAbort.current?.abort();
+    searchAbort.current = controller;
+    setSearch('searching');
+    setPanelFocus(0);
+    void findAlternative(lookup, { exclude: tried, signal: controller.signal }).then((hit) => {
+      if (controller.signal.aborted) return;
+      searchAbort.current = null;
+      setPanelFocus(0);
+      if (!hit) {
+        setSearch('notFound');
+        return;
+      }
+      setSearch('idle');
+      setTried((list) => [...list, hit.list.id]);
+      setAlternative({ hit, startAt });
+      resetForLoad();
+      setLoadId((id) => id + 1);
+    });
   }
 
   function showChrome() {
@@ -449,11 +532,15 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     flash(next ? `Legenda: ${next.label}` : 'Legenda desligada');
   }
 
+  const canTryOther = !live && search !== 'notFound' && error !== null && otherListCount(tried) > 0;
   const panel: { id: PanelAction; label: string }[] | null = error
-    ? [
-        { id: 'retry', label: live ? 'Reconectar' : 'Tentar de novo' },
-        { id: 'back', label: 'Voltar' },
-      ]
+    ? search === 'searching'
+      ? [{ id: 'cancelSearch', label: 'Cancelar' }]
+      : [
+          { id: 'retry', label: live ? 'Reconectar' : 'Tentar de novo' },
+          ...(canTryOther ? [{ id: 'other' as const, label: 'Tentar em outra lista' }] : []),
+          { id: 'back', label: 'Voltar' },
+        ]
     : ended && live
       ? [
           { id: 'retry', label: 'Reconectar' },
@@ -469,6 +556,8 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
 
   function runPanel(id: PanelAction) {
     if (id === 'retry') retry();
+    else if (id === 'other') tryOtherList();
+    else if (id === 'cancelSearch') cancelSearch();
     else if (id === 'next') goToIndex(index + 1);
     else onClose();
   }
@@ -609,10 +698,23 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
                 {zapChannel.name}
               </div>
             )}
-            {error ? (
+            {error && search === 'searching' ? (
               <>
+                <div className="tv-spinner" style={{ margin: '0 auto 32px' }} />
+                <h2 className="tv-message-title">Procurando em outras listas…</h2>
+                <p className="tv-message-text">A lista em uso continua a mesma.</p>
+              </>
+            ) : error ? (
+              <>
+                {alternative && (
+                  <div className="tv-eyebrow" style={{ marginBottom: 16 }}>
+                    Da lista {alternative.hit.list.name}
+                  </div>
+                )}
                 <h2 className="tv-message-title tv-error-text">Não foi possível reproduzir</h2>
-                <p className="tv-message-text">{playerErrorMessage(error)}</p>
+                <p className="tv-message-text">
+                  {search === 'notFound' ? NOT_FOUND_ELSEWHERE : playerErrorMessage(error)}
+                </p>
               </>
             ) : live ? (
               <>
@@ -665,6 +767,9 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
                 )}
               </div>
               {live && <span className="tv-live-badge">AO VIVO</span>}
+              {alternative && (
+                <span className="tv-alt-badge">Da lista {alternative.hit.list.name}</span>
+              )}
               <span className="tv-dim" style={{ marginLeft: 32, fontSize: 30 }}>
                 {formatClock(clock)}
               </span>

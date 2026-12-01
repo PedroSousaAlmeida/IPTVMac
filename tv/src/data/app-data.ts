@@ -1,4 +1,11 @@
 import type { MediaKind } from '../api/types';
+import {
+  findAlternative,
+  xtreamAlternativeSource,
+  type AlternativeHit,
+  type AlternativeSource,
+  type MediaLookup,
+} from './alternative-finder';
 import { CatalogStore, catalogCacheKey, type CatalogItemOf } from './catalog-store';
 import { DetailsStore } from './details-store';
 import { EpgStore } from './epg-store';
@@ -18,12 +25,31 @@ export interface AppData {
    * lista de novo traz tudo de volta).
    */
   removeAccount: (id: string, options: { deleteHistory: boolean }) => Promise<void>;
+  /**
+   * "Tentar em outra lista": procura o título nas outras listas (menos a em uso e as de `exclude`,
+   * já tentadas), pelo cache de cada uma ou baixando. Não troca a lista em uso. null: não achou.
+   */
+  findAlternative: (
+    lookup: MediaLookup,
+    options?: { exclude?: readonly string[]; signal?: AbortSignal },
+  ) => Promise<AlternativeHit | null>;
+  /** Quantas outras listas ainda dá para tentar (fora a em uso e as de `exclude`). */
+  otherListCount: (exclude?: readonly string[]) => number;
+}
+
+export interface AppDataOptions {
+  /** Catálogos das outras listas (padrão: cache do `kv` + servidor). */
+  alternativeSource?: AlternativeSource;
 }
 
 const MEDIA_KINDS: readonly MediaKind[] = ['movie', 'series', 'live'];
 
 /** Liga as peças: trocar de conta troca catálogo, detalhes, guia e histórico juntos. */
-export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): AppData {
+export function createAppData(
+  kv: KeyValueStore,
+  sessionDeps?: SessionDeps,
+  options: AppDataOptions = {},
+): AppData {
   const session = new SessionStore(sessionDeps);
   const catalogs = {
     movie: new CatalogStore('movie', kv),
@@ -71,7 +97,32 @@ export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): App
     ]);
   };
 
-  return { session, catalogs, details, epg, userData, removeAccount };
+  const alternativeSource =
+    options.alternativeSource ??
+    xtreamAlternativeSource(kv, {
+      ...(sessionDeps?.clientOptions ? { clientOptions: sessionDeps.clientOptions } : {}),
+      ...(sessionDeps?.now ? { now: sessionDeps.now } : {}),
+    });
+  const findAlternativeFor: AppData['findAlternative'] = (lookup, opts = {}) =>
+    findAlternative(
+      lookup,
+      session.otherLists(opts.exclude),
+      alternativeSource,
+      opts.signal ? { signal: opts.signal } : {},
+    );
+  const otherListCount = (exclude: readonly string[] = []): number =>
+    session.otherLists(exclude).length;
+
+  return {
+    session,
+    catalogs,
+    details,
+    epg,
+    userData,
+    removeAccount,
+    findAlternative: findAlternativeFor,
+    otherListCount,
+  };
 }
 
 let instance: AppData | undefined;

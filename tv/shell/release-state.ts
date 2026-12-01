@@ -15,6 +15,11 @@ export interface ShellState {
   readonly bad: readonly string[];
   /** Versão em teste e quantas aberturas já tentou sem sinalizar "pronto". */
   readonly trial: { readonly id: string; readonly attempts: number } | null;
+  /**
+   * Versão baixada que o usuário mandou rodar ("Atualizar agora"). Baixada sem esse OK fica
+   * **pendente**: não roda até ser aprovada. Campo novo da casca 2; estado da casca 1 lê como null.
+   */
+  readonly approved: string | null;
 }
 
 /** Aberturas sem "pronto" antes de desistir (a 1ª pode ter sido o usuário fechando rápido). */
@@ -27,6 +32,7 @@ export const EMPTY_STATE: ShellState = {
   good: null,
   bad: [],
   trial: null,
+  approved: null,
 };
 
 export interface Choice {
@@ -38,10 +44,21 @@ export interface Choice {
   readonly dropped: readonly string[];
 }
 
+function compatible(
+  state: ShellState,
+  r: ReleaseInfo,
+  factory: ReleaseInfo,
+  shellVersion: number,
+): boolean {
+  return !state.bad.includes(r.id) && r.minShell <= shellVersion && compareVersions(r, factory) > 0;
+}
+
+/** Pode rodar: compatível e com o OK do usuário (aprovada, já boa ou já em teste). */
 function runnable(state: ShellState, factory: ReleaseInfo, shellVersion: number): ReleaseInfo[] {
   return state.installed.filter(
     (r) =>
-      !state.bad.includes(r.id) && r.minShell <= shellVersion && compareVersions(r, factory) > 0,
+      compatible(state, r, factory, shellVersion) &&
+      (r.id === state.good || r.id === state.approved || r.id === state.trial?.id),
   );
 }
 
@@ -52,8 +69,9 @@ function newest(list: readonly ReleaseInfo[]): ReleaseInfo | undefined {
 }
 
 /**
- * Escolhe o que rodar: a mais nova entre as baixadas (não ruins, compatíveis com esta casca e
- * mais novas que a de fábrica); senão a de fábrica, que é sempre confiável.
+ * Escolhe o que rodar: a mais nova entre as baixadas que o usuário aprovou (não ruins,
+ * compatíveis com esta casca e mais novas que a de fábrica); senão a de fábrica, que é sempre
+ * confiável. Baixada e não aprovada (pendente) fica de fora até o "Atualizar agora".
  * Versão ainda não confirmada roda "em teste"; depois de `MAX_TRIAL_ATTEMPTS` aberturas sem
  * "pronto" ela vira ruim e a escolha cai para a próxima.
  */
@@ -96,6 +114,7 @@ export function markBad(state: ShellState, id: string): ShellState {
     good: state.good === id ? null : state.good,
     bad,
     trial: state.trial?.id === id ? null : state.trial,
+    approved: state.approved === id ? null : state.approved,
   };
 }
 
@@ -156,9 +175,37 @@ export function registerInstall(
       ...state,
       installed: [...keep, release],
       trial: state.trial && dropped.includes(state.trial.id) ? null : state.trial,
+      approved: state.approved !== null && dropped.includes(state.approved) ? null : state.approved,
     },
     dropped,
   };
+}
+
+/**
+ * Versão baixada esperando o OK: a mais nova compatível que não é a boa, não está aprovada nem
+ * em teste e é mais nova que a que está rodando.
+ */
+export function pendingRelease(
+  state: ShellState,
+  running: ReleaseInfo,
+  factory: ReleaseInfo,
+  shellVersion: number,
+): ReleaseInfo | null {
+  const waiting = state.installed.filter(
+    (r) =>
+      compatible(state, r, factory, shellVersion) &&
+      compareVersions(r, running) > 0 &&
+      r.id !== state.good &&
+      r.id !== state.approved &&
+      r.id !== state.trial?.id,
+  );
+  return newest(waiting) ?? null;
+}
+
+/** "Atualizar agora": a pendente passa a poder rodar (na próxima carga, em teste). */
+export function approve(state: ShellState, id: string): ShellState {
+  if (!state.installed.some((r) => r.id === id) || state.bad.includes(id)) return state;
+  return { ...state, approved: id };
 }
 
 /** Lê o estado gravado com tolerância: qualquer coisa estranha vira estado vazio. */
@@ -174,7 +221,9 @@ export function parseState(v: unknown): ShellState {
     t && typeof t.id === 'string' && typeof t.attempts === 'number'
       ? { id: t.id, attempts: t.attempts }
       : null;
-  return { format: 1, installed, good, bad, trial };
+  // Casca 1 não gravava `approved`: o que já estava em teste segue; o resto passa a perguntar.
+  const approved = typeof o.approved === 'string' ? o.approved : null;
+  return { format: 1, installed, good, bad, trial, approved };
 }
 
 function isReleaseInfo(v: unknown): v is ReleaseInfo {

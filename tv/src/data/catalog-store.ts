@@ -23,7 +23,7 @@ export interface CatalogState<T> {
   updatedAt?: number;
 }
 
-interface CacheEnvelope<T> {
+export interface CacheEnvelope<T> {
   v: 1;
   savedAt: number;
   categories: Category[];
@@ -86,6 +86,38 @@ const FETCHERS: {
 /** Chave do cache em disco de um tipo de catálogo de uma conta. */
 export function catalogCacheKey(kind: MediaKind, account: string): string {
   return `catalog:${kind}:${account}`;
+}
+
+/** Cache em disco de um catálogo de qualquer lista (null se não há ou está num formato velho). */
+export async function loadCatalogCache<K extends MediaKind>(
+  kv: KeyValueStore,
+  kind: K,
+  account: string,
+): Promise<CacheEnvelope<CatalogItemOf<K>> | null> {
+  return kv
+    .get(catalogCacheKey(kind, account))
+    .then((value) => readEnvelope(kind, value))
+    .catch(() => null);
+}
+
+/** Grava o catálogo de uma lista (falha de disco não é erro: só não fica em cache). */
+export function saveCatalogCache<K extends MediaKind>(
+  kv: KeyValueStore,
+  kind: K,
+  account: string,
+  data: { categories: Category[]; items: CatalogItemOf<K>[]; savedAt: number },
+): Promise<void> {
+  const envelope: CacheEnvelope<CatalogItemOf<K>> = { v: CACHE_VERSION, ...data };
+  return kv.set(catalogCacheKey(kind, account), envelope).catch(() => undefined);
+}
+
+/** Baixa o catálogo completo de um tipo (categorias + itens). */
+export function fetchCatalog<K extends MediaKind>(
+  kind: K,
+  client: XtreamClient,
+  signal: AbortSignal,
+): Promise<[Category[], CatalogItemOf<K>[]]> {
+  return FETCHERS[kind](client, signal);
 }
 
 const INITIAL = { status: 'loading', items: [], categories: [], refreshing: false } as const;

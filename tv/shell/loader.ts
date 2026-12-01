@@ -37,7 +37,8 @@ async function main(): Promise<void> {
 
   // A TV costuma suspender o app (botão Home, desligar com Instant On) em vez de fechá-lo, então
   // "próxima abertura" pode demorar dias. Ao voltar depois de muito tempo fora: se já há versão
-  // nova baixada, recarrega nela; senão procura uma.
+  // nova baixada, pergunta de novo (mesmo depois de "Depois"); senão procura uma. Nunca recarrega
+  // sem o OK do usuário.
   let hiddenAt: number | null = null;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
@@ -46,7 +47,7 @@ async function main(): Promise<void> {
     }
     const action = shouldActOnResume(hiddenAt, Date.now(), handle.hasPendingUpdate());
     hiddenAt = null;
-    if (action === 'reload') window.location.reload();
+    if (action === 'remind') handle.remind();
     else if (action === 'check') void handle.checkNow();
   });
 }

@@ -20,9 +20,18 @@ export {
 } from './user-data-store';
 export type { CatalogState, CatalogItemOf } from './catalog-store';
 export type { AccountSummary } from './session-store';
+export {
+  alternativeStreamUrl,
+  episodeLookup,
+  movieLookup,
+  type AlternativeHit,
+  type MediaLookup,
+} from './alternative-finder';
+export { outageText, type OutageKind } from './failover';
 export type { NowNext } from './epg-store';
 
 import type { LiveChannel, MovieInfo, SeriesInfo } from '../api/types';
+import type { AlternativeHit, MediaLookup } from './alternative-finder';
 import { appData } from './app-data';
 import type { NowNext } from './epg-store';
 import type {
@@ -34,6 +43,12 @@ import type {
 } from './user-data-store';
 
 // Funções soltas (fora do React) que delegam para a instância do app.
+export const findAlternative = (
+  lookup: MediaLookup,
+  options?: { exclude?: readonly string[]; signal?: AbortSignal },
+): Promise<AlternativeHit | null> => appData().findAlternative(lookup, options);
+export const otherListCount = (exclude?: readonly string[]): number =>
+  appData().otherListCount(exclude);
 export const getMovieInfo = (id: number): Promise<MovieInfo> => appData().details.getMovieInfo(id);
 export const getSeriesInfo = (id: number): Promise<SeriesInfo> =>
   appData().details.getSeriesInfo(id);
