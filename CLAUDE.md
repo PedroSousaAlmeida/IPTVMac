@@ -14,7 +14,7 @@ Projeto pessoal.
 | Build | Swift Package Manager (`Package.swift`) | Compila só com Command Line Tools; Xcode opcional |
 | Rede | `URLSession` + `async/await` | Sem dependência externa |
 | Fonte de dados | API Xtream Codes (`player_api.php`) | Padrão dos provedores IPTV |
-| Credenciais | Keychain (`KeychainStore`) | Nunca em UserDefaults/arquivo/log |
+| Credenciais | Keychain (`ListsRepository`: N listas num item só) | Nunca em UserDefaults/arquivo/log |
 | Imagens | `ImageCache` (actor + NSCache + URLCache, downsample via ImageIO) | Grade fluida |
 | Player | libmpv (motor do IINA) via render API OpenGL num `CAOpenGLLayer` (target ObjC `MpvRender`), hwdec VideoToolbox, controles próprios em SwiftUI, toca dentro da janela principal (Voltar/Esc) + botão "Abrir no IINA" | Toca mp4/mkv/avi/HEVC; AVPlayer travava nos HTTP do provedor |
 | Testes | XCTest em `Tests/` | **Precisa do Xcode instalado** para rodar `swift test` |
@@ -27,16 +27,20 @@ Projeto pessoal.
 Sources/IPTVMac/
   App/        IPTVMacApp (entry point), RootView
   Models/     Credentials, VODCategory, Movie (decoder tolerante a tipos inconsistentes)
-  Services/   XtreamClient, SessionStore (@MainActor @Observable), KeychainStore, ImageCache,
-              MovieCatalog (filtro/ordem/busca), CatalogCache (JSON em disco)
+  Services/   XtreamClient, SessionStore (@MainActor @Observable: listas, lista em uso, failover),
+              SavedLists (ListsSnapshot, ListsRepository/Keychain, Failover), AlternativeFinder
+              ("Tentar em outra lista", TitleMatcher), ImageCache, MovieCatalog (filtro/ordem/busca),
+              CatalogCache (JSON em disco)
   Player/     MpvCore (mpv_handle + thread de eventos), PlayerModel (@MainActor @Observable),
               MpvVideoView (NSView com a camada GL)
-  Views/      LoginView, ServerLinkParser, MoviesView (+PosterCell), MovieDetailView (get_vod_info),
+  Views/      LoginView, ServerLinkParser, ListsViews (seletor, aviso de failover, aba Listas),
+              MoviesView (+PosterCell), MovieDetailView (get_vod_info),
               PlayerView (player por cima da janela principal + controles), Theme, CinemaComponents, IINALauncher
 Sources/CMpv/       system library (module map dos headers da mpv)
 Sources/MpvRender/  MPVVideoLayer (ObjC): CAOpenGLLayer + mpv_render_context
 scripts/bundle.sh   gera build/IPTVMac.app assinado ad-hoc (com Resources/AppIcon.icns)
 scripts/make-icon.swift  desenha o ícone em código e gera Resources/AppIcon.icns
+windows/  app de Windows: interface de notebook estilo streaming em windows/ui/ (destaque + fileiras, Categoria em lista suspensa; React, reusa api/data/player do tv/) + Electron 45 + mpv/uosc em janela própria; ver windows/README.md
 ```
 
 ## Comandos
@@ -94,5 +98,10 @@ Decisões e padrões detalhados: `docs/DECISOES.md`.
 - [x] Tela de detalhes (`get_vod_info`): sinopse, backdrop, duração
 
 **Fase 3: uso diário**
-- Continuar assistindo (salvar posição), favoritos, histórico
+- [x] Continuar assistindo (salvar posição), favoritos, histórico
+- [x] Várias listas, failover automático e "Tentar em outra lista"
 - Atalhos de teclado, PiP, tela cheia
+
+**Fase 4: TV e Windows (pedidos de 2026-11-30)**
+- "Enviar lista pelo celular": a TV/notebook mostra um código e a lista chega por uma página na internet (sem digitar no controle, sem depender do Mac na mesma rede)
+- Failover automático na TV e no Windows (hoje só troca manual em "Minhas listas"; o Mac já tem)
