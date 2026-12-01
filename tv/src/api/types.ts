@@ -23,6 +23,8 @@ export interface Movie {
   categoryId?: string;
   /** Extensão do arquivo, só alfanumérica (padrão `mp4`). */
   ext: string;
+  /** Gênero, quando o servidor manda em `get_vod_streams` (muitos não mandam). */
+  genre?: string;
 }
 
 export interface Series {

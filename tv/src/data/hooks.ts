@@ -3,6 +3,7 @@ import type { AccountInfo, Credentials, MediaKind, Movie, Series } from '../api/
 import { appData } from './app-data';
 import type { CatalogItemOf, CatalogState } from './catalog-store';
 import { indexById } from './index-by-id';
+import type { FailoverNotice } from './failover';
 import type { AccountSummary } from './session-store';
 import {
   progressKey,
@@ -31,6 +32,14 @@ export interface UseSession {
   /** Remove a lista; `deleteHistory` apaga também histórico e favoritos dela. */
   removeAccount: (id: string, options: { deleteHistory: boolean }) => Promise<void>;
   refreshAccount: (signal?: AbortSignal) => Promise<AccountInfo | null>;
+  /** A escolhida pelo usuário; com failover, a em uso (`activeList`) é outra. */
+  preferredId: string | null;
+  /** "Lista X indisponível, usando Y" (null fora do failover). */
+  failover: FailoverNotice | null;
+  autoFailover: boolean;
+  returnToPreferred: () => void;
+  dismissFailover: () => void;
+  setAutoFailover: (on: boolean) => void;
 }
 
 export function useSession(): UseSession {
@@ -48,6 +57,12 @@ export function useSession(): UseSession {
       renameAccount: session.renameAccount,
       removeAccount,
       refreshAccount: session.refreshAccount,
+      preferredId: state.preferredId,
+      failover: state.failover,
+      autoFailover: state.autoFailover,
+      returnToPreferred: session.returnToPreferred,
+      dismissFailover: session.dismissFailover,
+      setAutoFailover: session.setAutoFailover,
     }),
     [state, session, removeAccount],
   );

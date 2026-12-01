@@ -215,3 +215,165 @@ describe('várias listas (sessão + dados)', () => {
     expect(saved).toHaveLength(0);
   });
 });
+
+describe('failover automático', () => {
+  const C = { server: 'http://c.exemplo.test', username: 'cid', password: 'pc' };
+  const idC = accountKey(C);
+  const three: AccountsFile = {
+    activeId: idA,
+    accounts: [
+      { ...A, id: idA, name: 'A', addedAt: 1, lastUsedAt: 3 },
+      { ...B, id: idB, name: 'B', addedAt: 1, lastUsedAt: 2 },
+      { ...C, id: idC, name: 'C', addedAt: 1, lastUsedAt: 1 },
+    ],
+  };
+
+  /** `up`: usuários cujas listas respondem. Catálogo da A sempre com 500. */
+  function failoverSetup(up: Set<string>, auto = true) {
+    let now = 100_000;
+    const probes: string[] = [];
+    const scheduled: (() => void)[] = [];
+    const saved: AccountsFile[] = [];
+    const autoSaved: boolean[] = [];
+    const fetchFn: FetchFn = (url) => {
+      const host = new URL(url).host;
+      if (host === 'a.exemplo.test') return Promise.resolve(new Response('x', { status: 500 }));
+      const body = url.includes('categories') ? categoriesFixture : vodStreamsFixture;
+      return Promise.resolve(new Response(JSON.stringify(body)));
+    };
+    const data = createAppData(createMemoryStore(), {
+      load: () => three,
+      save: (f) => saved.push(f),
+      env: () => null,
+      now: () => now,
+      clientOptions: { fetchFn, dev: false },
+      loadAutoFailover: () => auto,
+      saveAutoFailover: (on) => autoSaved.push(on),
+      probe: (creds) => {
+        probes.push(creds.username);
+        return Promise.resolve(up.has(creds.username));
+      },
+      schedule: (fn) => {
+        scheduled.push(fn);
+        return () => undefined;
+      },
+    });
+    return {
+      data,
+      probes,
+      scheduled,
+      saved,
+      autoSaved,
+      advance: (ms: number) => (now += ms),
+    };
+  }
+
+  it('catálogo falhou e a lista caiu: usa a primeira das outras na ordem, sem gravar', async () => {
+    const { data, probes, saved } = failoverSetup(new Set(['bia', 'cid']));
+    data.catalogs.movie.ensureLoaded();
+    await settle();
+    const s = data.session.getSnapshot();
+    expect(s.accountKey).toBe(idB);
+    expect(s.preferredId).toBe(idA);
+    expect(s.failover).toEqual({
+      unavailableId: idA,
+      usingId: idB,
+      preferredId: idA,
+      preferredIsBack: false,
+      hidden: false,
+    });
+    expect(probes[0]).toBe('ana');
+    expect(saved).toEqual([]);
+    // O catálogo agora é o da B.
+    data.catalogs.movie.ensureLoaded();
+    await settle();
+    expect(data.catalogs.movie.getSnapshot().status).toBe('ready');
+  });
+
+  it('lista em uso respondeu: não troca', async () => {
+    const { data, probes } = failoverSetup(new Set(['ana', 'bia']));
+    await data.session.checkNow();
+    expect(probes).toEqual(['ana']);
+    expect(data.session.getSnapshot().failover).toBeNull();
+  });
+
+  it('sem internet (nenhuma responde): fica na atual', async () => {
+    const { data } = failoverSetup(new Set());
+    await data.session.checkNow();
+    expect(data.session.getSnapshot().accountKey).toBe(idA);
+    expect(data.session.getSnapshot().failover).toBeNull();
+  });
+
+  it('no máximo uma consulta a cada 20 s', async () => {
+    const { data, probes, advance } = failoverSetup(new Set(['ana']));
+    data.session.reportFailure();
+    await settle();
+    data.session.reportFailure();
+    await settle();
+    expect(probes).toEqual(['ana']);
+    advance(20_000);
+    data.session.reportFailure();
+    await settle();
+    expect(probes).toEqual(['ana', 'ana']);
+  });
+
+  it('interruptor desligado: não consulta; a escolha é gravada', async () => {
+    const { data, probes, autoSaved } = failoverSetup(new Set(['bia']), false);
+    expect(data.session.getSnapshot().autoFailover).toBe(false);
+    await data.session.checkNow();
+    expect(probes).toEqual([]);
+    data.session.setAutoFailover(true);
+    expect(autoSaved).toEqual([true]);
+    expect(data.session.getSnapshot().autoFailover).toBe(true);
+  });
+
+  it('com vídeo tocando espera o player fechar', async () => {
+    const { data } = failoverSetup(new Set(['bia']));
+    data.session.setPlaying(true);
+    await data.session.checkNow();
+    expect(data.session.getSnapshot().accountKey).toBe(idA);
+    data.session.setPlaying(false);
+    expect(data.session.getSnapshot().accountKey).toBe(idB);
+  });
+
+  it('a preferida voltou: o aviso muda e reaparece, mas não volta sozinho', async () => {
+    const up = new Set(['bia']);
+    const { data, scheduled } = failoverSetup(up);
+    await data.session.checkNow();
+    data.session.dismissFailover();
+    expect(data.session.getSnapshot().failover?.hidden).toBe(true);
+    up.add('ana');
+    scheduled.at(-1)?.();
+    await settle();
+    const s = data.session.getSnapshot();
+    expect(s.accountKey).toBe(idB);
+    expect(s.failover?.preferredIsBack).toBe(true);
+    expect(s.failover?.hidden).toBe(false);
+    expect(scheduled.length).toBe(2);
+  });
+
+  it('"Voltar para X" e trocar de lista pelo usuário encerram o failover', async () => {
+    const { data } = failoverSetup(new Set(['bia']));
+    await data.session.checkNow();
+    data.session.returnToPreferred();
+    expect(data.session.getSnapshot().accountKey).toBe(idA);
+    expect(data.session.getSnapshot().failover).toBeNull();
+
+    data.session.reportFailure();
+    await settle();
+    expect(data.session.getSnapshot().accountKey).toBe(idB);
+    data.session.switchAccount(idC);
+    const s = data.session.getSnapshot();
+    expect(s.accountKey).toBe(idC);
+    expect(s.preferredId).toBe(idC);
+    expect(s.failover).toBeNull();
+  });
+
+  it('renomear não mexe no failover', async () => {
+    const { data } = failoverSetup(new Set(['bia']));
+    await data.session.checkNow();
+    data.session.renameAccount(idB, 'Reserva');
+    expect(data.session.getSnapshot().accountKey).toBe(idB);
+    expect(data.session.getSnapshot().activeList?.name).toBe('Reserva');
+  });
+});

@@ -31,6 +31,18 @@ export function dispatchKey(event: KeyboardEvent): void {
   if (top.handler.current(key, event)) event.preventDefault();
 }
 
+/**
+ * Entrega uma ação que não veio do teclado da página (ex.: tecla apertada na janela da mpv no
+ * desktop) ao dono do topo. O handler recebe um `KeyboardEvent` vazio só para manter a assinatura.
+ */
+export function dispatchRemoteKey(
+  key: RemoteKey,
+  event: KeyboardEvent = new KeyboardEvent('keydown'),
+): void {
+  const top = stack[stack.length - 1];
+  if (top) top.handler.current(key, event);
+}
+
 /** Coloca um dono no topo; devolve a função que o retira. */
 export function pushKeyHandler(handler: HandlerRef): () => void {
   if (!listening && typeof window !== 'undefined') {

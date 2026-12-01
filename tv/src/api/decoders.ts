@@ -77,6 +77,8 @@ export function decodeMovie(o: JsonRecord): Movie | undefined {
     added: unixToMs(o.added),
     categoryId: idString(o.category_id),
     ext: safeExt(o.container_extension) ?? 'mp4',
+    // Alguns painéis mandam o gênero na lista de filmes (o app de Windows filtra por ele).
+    genre: text(o.genre),
   });
 }
 

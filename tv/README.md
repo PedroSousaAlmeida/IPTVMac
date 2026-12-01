@@ -250,6 +250,13 @@ Com `UPDATE_PUBLIC_KEY = null` a casca roda só a versão de fábrica (atualiza�
   - **Remover** pergunta antes e, depois, se apaga também histórico e favoritos (padrão: manter).
     O cache de catálogos da lista sempre sai; o histórico mantido volta se a mesma lista for
     adicionada de novo.
+  - **Failover automático** (igual ao Mac): se a lista em uso cair (rede, timeout, 5xx, login
+    recusado, conta expirada/inativa), o app testa as outras na ordem da tela, até 3 de uma vez, e
+    passa a usar a primeira que responder, sem mudar a preferida gravada. Aviso "Lista X
+    indisponível, usando Y" sob as abas (▲ a partir das abas: "Voltar para X" ou "Fechar"); a
+    preferida é testada a cada 10 min, mas o app nunca volta sozinho. Com vídeo tocando, espera o
+    player fechar. Sem internet não troca. Interruptor no fim de Minhas listas. Regras em
+    `src/data/failover.ts`.
 - **Dados por lista.** Cache de catálogo, histórico, favoritos e último canal ficam no IndexedDB
   com chave `hash(servidor + usuário)`, nunca a senha. Trocar a senha mantém tudo.
 - **Catálogo:** uma requisição por tipo, filtro local, cache mostrado na hora. Com cache de menos

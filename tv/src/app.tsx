@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Movie, Series } from './api';
-import { useSession } from './data';
+import { appData, useSession } from './data';
 import { HomeScreen } from './screens/home-screen';
 import { ListsScreen } from './screens/lists-screen';
 import { LoginScreen } from './screens/login-screen';
@@ -36,10 +36,22 @@ export function App() {
   const [player, setPlayer] = useState<PlayerSource | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [lists, setLists] = useState(false);
+  // O failover trocou a lista em uso: os detalhes abertos são da anterior (ids de outra lista).
+  const [shownAccount, setShownAccount] = useState(session.accountKey);
+  if (shownAccount !== session.accountKey) {
+    setShownAccount(session.accountKey);
+    setDetail(null);
+  }
 
   useEffect(() => {
     registerTizenKeys();
   }, []);
+
+  // Com vídeo tocando, o failover espera o player fechar.
+  const playing = player !== null;
+  useEffect(() => {
+    appData().session.setPlaying(playing);
+  }, [playing]);
 
   const creds = session.creds;
   const askExit = () => {

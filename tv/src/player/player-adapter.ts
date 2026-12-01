@@ -24,23 +24,47 @@ export interface PlayerEventMap {
   tracks: undefined;
   /** Legenda atual ('' = apagar). AVPlay não desenha legenda: a UI desenha este texto. */
   subtitle: string;
+  /** O usuário fechou o player por fora (janela da mpv no desktop): a tela do player sai. */
+  closed: undefined;
 }
 
 export type PlayerEvent = keyof PlayerEventMap;
+
+/**
+ * Infos do item para o player mostrar na tela de pausa (só a mpv usa: `iptv-info.lua`).
+ * Só texto curto; nunca a URL.
+ */
+export interface PlayerInfo {
+  /** Ano de lançamento. */
+  year?: number;
+  /** Nota 0–10. */
+  rating?: number;
+  /** Sinopse (cortada em ~600 caracteres). */
+  plot?: string;
+  /** Episódio, ex. "S01E02 · Piloto". */
+  episode?: string;
+}
 
 export interface OpenOptions {
   /** Começar em (segundos). */
   startAt?: number;
   /** Ao vivo: sem seek; buffer menor. */
   live?: boolean;
+  /**
+   * Nome do filme/episódio/canal para o player mostrar (só a mpv usa: janela e barra da uosc).
+   * Nunca a URL.
+   */
+  title?: string;
+  /** Ano, nota, sinopse e episódio para a tela de pausa (só a mpv usa). */
+  info?: PlayerInfo;
 }
 
 /**
- * Player da TV. Implementações: AVPlay (Tizen, player nativo com hardware) e <video> (navegador
- * de desenvolvimento, só mp4). A URL contém a senha: nenhuma implementação loga ou expõe a URL.
+ * Player da TV. Implementações: AVPlay (Tizen, player nativo com hardware), mpv (app de desktop,
+ * janela própria) e <video> (navegador de desenvolvimento, só mp4). A URL contém a senha: nenhuma implementação loga ou expõe a URL.
  */
 export interface PlayerAdapter {
-  readonly kind: 'avplay' | 'html5';
+  readonly kind: 'avplay' | 'html5' | 'mpv';
   /** Abre e começa a tocar. Rejeita só se a abertura falhar de imediato (o evento 'error' também sai). */
   open(url: string, options?: OpenOptions): Promise<void>;
   play(): void;
@@ -74,6 +98,7 @@ export class Emitter {
     state: new Set(),
     tracks: new Set(),
     subtitle: new Set(),
+    closed: new Set(),
   };
 
   on<E extends PlayerEvent>(event: E, listener: (payload: PlayerEventMap[E]) => void): () => void {

@@ -47,6 +47,17 @@ export function createAppData(kv: KeyValueStore, sessionDeps?: SessionDeps): App
   sync();
   session.subscribe(sync);
 
+  // Catálogo que falha ao atualizar dispara a consulta leve do failover (limitada a 1x/20 s).
+  for (const kind of MEDIA_KINDS) {
+    const store = catalogs[kind];
+    let hadError = false;
+    store.subscribe(() => {
+      const hasError = store.getSnapshot().error !== undefined;
+      if (hasError && !hadError) session.reportFailure();
+      hadError = hasError;
+    });
+  }
+
   const removeAccount = async (
     id: string,
     { deleteHistory }: { deleteHistory: boolean },
@@ -70,6 +81,8 @@ export function appData(): AppData {
   if (!instance) {
     instance = createAppData(appStore());
     const data = instance;
+    // A lista abre na hora com o cache; a conferência (e o failover) roda em background.
+    void data.session.checkNow();
     // Grava o histórico pendente quando a TV esconde/fecha o app.
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {

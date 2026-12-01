@@ -43,6 +43,13 @@ describe('decoders', () => {
     expect(movies[2]).toEqual({ id: 103, name: 'Hack', ext: 'mp4' });
   });
 
+  it('filmes: gênero opcional quando o servidor manda', () => {
+    expect(decodeMovie({ stream_id: 1, name: 'X', genre: ' Action & Adventure ' })?.genre).toBe(
+      'Action & Adventure',
+    );
+    expect(decodeMovie({ stream_id: 1, name: 'X', genre: '' })).not.toHaveProperty('genre');
+  });
+
   it('lista que não é array vira vazia', () => {
     expect(decodeList({ erro: 1 }, decodeMovie)).toEqual([]);
     expect(decodeList(null, decodeMovie)).toEqual([]);

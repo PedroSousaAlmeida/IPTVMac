@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSession, type AccountSummary } from '../data';
+import { noticeText } from '../data/failover';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
@@ -33,7 +34,7 @@ const VISIBLE_ROWS = 5;
  */
 export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
   const session = useSession();
-  const { accounts, activeList } = session;
+  const { accounts, activeList, preferredId, failover, autoFailover } = session;
   const [focus, setFocus] = useState(() =>
     Math.max(
       0,
@@ -44,8 +45,10 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  // Última linha: "Adicionar lista".
-  const count = accounts.length + 1;
+  // Depois das listas: "Adicionar lista" e o interruptor do failover.
+  const addIndex = accounts.length;
+  const autoIndex = accounts.length + 1;
+  const count = accounts.length + 2;
   const index = Math.min(focus, count - 1);
   const focused: AccountSummary | undefined = accounts[index];
 
@@ -73,7 +76,9 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
           setFocus(Math.min(count - 1, index + 1));
           return true;
         case 'ok':
-          if (!focused) {
+          if (index === autoIndex) {
+            session.setAutoFailover(!autoFailover);
+          } else if (!focused) {
             setAdding(true);
           } else if (focused.id === activeList?.id) {
             onClose();
@@ -127,7 +132,11 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
         Minhas listas
       </h1>
       <p className="tv-dim" style={{ fontSize: 26, margin: '0 0 40px' }}>
-        {activeList ? `Em uso: ${activeList.name}` : 'Escolha uma lista para abrir.'}
+        {failover
+          ? `${noticeText(failover, (id) => accounts.find((a) => a.id === id)?.name).message} Escolha a preferida para voltar.`
+          : activeList
+            ? `Em uso: ${activeList.name}`
+            : 'Escolha uma lista para abrir.'}
       </p>
 
       <div
@@ -146,6 +155,13 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
               key={account.id}
               account={account}
               active={account.id === activeList?.id}
+              preferred={
+                failover && account.id === preferredId
+                  ? failover.preferredIsBack
+                    ? 'Preferida · voltou'
+                    : 'Preferida · indisponível'
+                  : null
+              }
               focused={i === index && dialog === null}
               onClick={() => {
                 setFocus(i);
@@ -157,13 +173,24 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
             />
           ))}
           <div
-            className={`tv-side-item${index === accounts.length && dialog === null ? ' is-focused' : ''}`}
+            className={`tv-side-item${index === addIndex && dialog === null ? ' is-focused' : ''}`}
             style={{ height: ROW_HEIGHT, marginBottom: ROW_GAP, fontSize: 32 }}
             onClick={() => {
               setAdding(true);
             }}
           >
             + Adicionar lista
+          </div>
+          <div
+            className={`tv-side-item${index === autoIndex && dialog === null ? ' is-focused' : ''}`}
+            style={{ height: ROW_HEIGHT, marginBottom: ROW_GAP, fontSize: 30 }}
+            onClick={() => {
+              setFocus(autoIndex);
+              session.setAutoFailover(!autoFailover);
+            }}
+          >
+            <span className="tv-fill">Trocar de lista automaticamente se a atual cair</span>
+            <span className="tv-side-count">{autoFailover ? 'Ligado' : 'Desligado'}</span>
           </div>
         </div>
       </div>
@@ -179,7 +206,10 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
         <KeyHints
           hints={[
             { key: 'updown', label: 'Escolher' },
-            { key: 'ok', label: focused ? 'Abrir' : 'Adicionar' },
+            {
+              key: 'ok',
+              label: focused ? 'Abrir' : index === autoIndex ? 'Ligar/desligar' : 'Adicionar',
+            },
             { key: 'green', label: 'Adicionar' },
             ...(focused
               ? [
@@ -240,11 +270,13 @@ export function ListsScreen({ onSwitched, onClose }: ListsScreenProps) {
 interface ListRowProps {
   account: AccountSummary;
   active: boolean;
+  /** Failover valendo: selo da escolhida pelo usuário (OK nela volta para ela). */
+  preferred: string | null;
   focused: boolean;
   onClick: () => void;
 }
 
-function ListRow({ account, active, focused, onClick }: ListRowProps) {
+function ListRow({ account, active, preferred, focused, onClick }: ListRowProps) {
   const classes = ['tv-side-item'];
   if (active) classes.push('is-selected');
   if (focused) classes.push('is-focused');
@@ -263,6 +295,7 @@ function ListRow({ account, active, focused, onClick }: ListRowProps) {
         </span>
       </div>
       {active && <span className="tv-side-count">Em uso</span>}
+      {preferred && <span className="tv-side-count">{preferred}</span>}
     </div>
   );
 }

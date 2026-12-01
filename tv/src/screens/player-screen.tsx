@@ -17,7 +17,14 @@ import {
   toggleFavorite,
   useFavorites,
 } from '../data';
-import { createPlayer, type PlayerAdapter, type PlayerErrorCode, type Track } from '../player';
+import {
+  createPlayer,
+  type PlayerAdapter,
+  type PlayerErrorCode,
+  type PlayerInfo,
+  type Track,
+} from '../player';
+import { episodeInfo, movieInfo } from '../player/player-info';
 import { formatClock, formatDuration, fraction } from '../ui/format';
 import { useRemoteKeys } from '../ui/key-dispatcher';
 import { KeyHints } from '../ui/key-hints';
@@ -27,9 +34,12 @@ import { playerErrorMessage, seekTarget, shouldSaveProgress, wrapIndex } from '.
 import { episodeCode } from './series-logic';
 import { useClock, useNowNext } from './use-epg';
 
-/** O que tocar. `startAt` em segundos; -1 = retomar do progresso salvo (se houver). */
+/**
+ * O que tocar. `startAt` em segundos; -1 = retomar do progresso salvo (se houver).
+ * Filme: `info` opcional (ano, sinopse do `get_vod_info`) para a tela de pausa da mpv.
+ */
 export type PlayerSource =
-  | { kind: 'movie'; movie: Movie; startAt: number }
+  | { kind: 'movie'; movie: Movie; startAt: number; info?: PlayerInfo }
   | {
       kind: 'episode';
       series: Series;
@@ -195,6 +205,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
         setPanelFocus(0);
         setChromeVisible(true);
       }),
+      // Janela da mpv fechada por fora (desktop): sai do player como o Voltar.
+      player.on('closed', () => {
+        endRef.current.onClose();
+      }),
       player.on('error', (code) => {
         setBuffering(false);
         setError(code);
@@ -225,12 +239,20 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
     let cancelled = false;
     let url: string | undefined;
     let startAt = 0;
+    let title = '';
+    let info: PlayerInfo = {};
     if (source.kind === 'movie') {
+      title = source.movie.name;
+      info = movieInfo(source.movie, source.info);
       url = streamUrl(creds, 'movie', source.movie.id, source.movie.ext);
       startAt = state.firstOpen
         ? source.startAt
         : resumePosition(getProgress('movie', source.movie.id));
     } else if (source.kind === 'episode' && episode) {
+      title = [source.series.name, episodeCode(episode), episode.title]
+        .filter((part) => part.trim() !== '')
+        .join(' · ');
+      info = episodeInfo(source.series, episode);
       url = streamUrl(creds, 'series', episode.id, episode.ext);
       const wanted = state.firstOpen ? source.startAt : -1;
       startAt = wanted >= 0 ? wanted : resumePosition(getProgress('episode', episode.id));
@@ -244,9 +266,9 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
         state.triedM3u8 = true;
         setError(null);
         setBuffering(true);
-        player.open(urls.m3u8, { live: true }).catch(() => undefined);
+        player.open(urls.m3u8, { live: true, title: channel.name }).catch(() => undefined);
       });
-      player.open(url, { live: true }).catch(() => undefined);
+      player.open(url, { live: true, title: channel.name }).catch(() => undefined);
       state.firstOpen = false;
       return () => {
         cancelled = true;
@@ -254,7 +276,10 @@ export function PlayerScreen({ source, creds, onClose }: PlayerScreenProps) {
       };
     }
     state.firstOpen = false;
-    if (url) player.open(url, startAt > 0 ? { startAt } : {}).catch(() => undefined);
+    if (url)
+      player
+        .open(url, startAt > 0 ? { startAt, title, info } : { title, info })
+        .catch(() => undefined);
     return () => {
       cancelled = true;
     };
